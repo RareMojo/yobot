@@ -3,6 +3,7 @@ import asyncio
 import sqlite3
 from discord.ext import commands
 from cogs.Music.music_manager import MusicManager
+from cogs.Music.music_player import MusicPlayer
 from utils.logger import log_debug, log_error
 from utils.tools import update_config, create_embed, join_voice_channel, format_time, generate_bar_chart, generate_pie_chart
 from datetime import datetime
@@ -285,7 +286,9 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             await ctx.send(f"Error setting the volume:\n\nReport this to your server admin if you think this is a bug.")
             log_error(self.bot, f"Error setting the volume: {str(e)}")
 
-    PLAYER_CONTROLS = ('⏮️', '▶️', '⏸️', '⏹️', '⏭️', '❤️')
+    PLAYER_CONTROLS = MusicPlayer.REACTIONS
+    SPEED_STEPS = {'🐢': -1, '🐇': 1}
+    SPEED_NAMES = {0.75: 'slow', 1.0: 'normal', 1.25: 'fast'}
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
@@ -395,6 +398,26 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 return
             if self._skip_current(guild, user, music_player):
                 await channel.send("Skipping song.", delete_after=12)
+
+        elif emoji in self.SPEED_STEPS:
+            # Take the user's reaction back off so the button can be pressed again.
+            try:
+                await message.remove_reaction(emoji, user)
+            except discord.HTTPException:
+                pass  # needs Manage Messages; the button still works once per user
+            if user.voice is None:
+                await channel.send("You need to be in a voice channel to use this command!", delete_after=12)
+                return
+            if not voice_client:
+                return
+            step = self.SPEED_STEPS[emoji]
+            speed = music_player.current_playback_speed
+            if (step < 0 and speed <= MusicPlayer.SPEEDS[0]) or (step > 0 and speed >= MusicPlayer.SPEEDS[-1]):
+                await channel.send(f"Already at the {'slowest' if step < 0 else 'fastest'} speed.", delete_after=12)
+                return
+            new_speed = await music_player.change_speed(voice_client, step)
+            if new_speed is not None:
+                await channel.send(f"{emoji} Speed set to {self.SPEED_NAMES.get(new_speed, new_speed)} ({new_speed}x).", delete_after=12)
 
         elif emoji == '❤️':
             if not music_player.current_video_info:

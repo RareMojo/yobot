@@ -22,8 +22,15 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
     yt-dlp does the downloading and FFmpeg only decodes from its stdout.
     """
 
+    FRAME_SECONDS = 0.02  # discord.py reads one 20 ms frame per read()
+
     def __init__(self, url, *, executable, info=None, cookie_file=None, log_file=None,
-                 before_options=None, options=None):
+                 before_options=None, options=None, start=0.0, speed=1.0):
+        # Where this stream starts in the song and how fast it plays, so position
+        # can be derived from the frames actually handed to the player.
+        self.start = start
+        self.speed = speed
+        self.frames = 0
         cmd = [sys.executable, '-m', 'yt_dlp', '-f', 'bestaudio/best', '--no-playlist',
                '-q', '-o', '-']
         if cookie_file:
@@ -78,8 +85,16 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
         frame = getattr(self, '_first_frame', None)
         if frame is not None:
             self._first_frame = None
-            return frame
-        return super().read()
+        else:
+            frame = super().read()
+        if frame:
+            self.frames += 1
+        return frame
+
+    @property
+    def position(self):
+        """Seconds into the song (song time, not wall time) of the last frame read."""
+        return self.start + self.frames * self.FRAME_SECONDS * self.speed
 
     def cleanup(self):
         super().cleanup()
@@ -95,6 +110,11 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
 
 
 class MusicPlayer:
+    # Speeds the turtle/rabbit buttons step through: slow, normal, fast.
+    SPEEDS = (0.75, 1.0, 1.25)
+    REACTIONS = ('⏮️', '▶️', '⏸️', '⏹️', '⏭️', '🐢', '🐇', '❤️')
+    START_OFFSET = 1  # seconds skipped at the start of every song
+
     def __init__(self, bot, guild, manager):
         self.bot = bot
         self.guild = guild
@@ -110,15 +130,21 @@ class MusicPlayer:
         self.cookie_file = self.bot.configs_dir / 'cookies.txt'
         self.disconnect_timer = None
         self.inactivity_duration = self.bot.config['inactivity_duration']
+        self.current_playback_speed = 1.0
+        self.current_source = None       # YTDLPAudio of the current song
+        self.current_stream_info = None  # sanitized yt-dlp info, to restart the stream
+        self._speed_lock = asyncio.Lock()
+
+    def _player_title(self, playback_speed):
+        if playback_speed > 1.0:
+            return f"{self.player_icon} Fast Playing"
+        if playback_speed < 1.0:
+            return f"{self.player_icon} Slow Playing"
+        return f"{self.player_icon} Now Playing"
 
     async def create_player_embed(self, channel, url, title, playback_speed=1.0, thumbnail='https://i.imgur.com/tSuXN8P.png', requester=None):
         """Creates or updates the player embed."""
-        if playback_speed > 1.0:
-            player_title = f"{self.player_icon} Fast Playing"
-        elif playback_speed < 1.0:
-            player_title = f"{self.player_icon} Slow Playing"
-        else:
-            player_title = f"{self.player_icon} Now Playing"
+        player_title = self._player_title(playback_speed)
         embed = discord.Embed(
             title=player_title,
             description=f"[{title}]({url})",
@@ -148,8 +174,7 @@ class MusicPlayer:
         else:
             self.player_message = await channel.send(embed=embed)
 
-        reactions = ['⏮️', '▶️', '⏸️', '⏹️', '⏭️', '❤️']
-        for reaction in reactions:
+        for reaction in self.REACTIONS:
             try:
                 await self.player_message.add_reaction(reaction)
             except discord.Forbidden:
@@ -160,66 +185,51 @@ class MusicPlayer:
         await self.cancel_disconnect_timer()
 
     async def update_progress_bar(self, voice_client, video_info, playback_speed=1.0, requester=None, thumbnail=None):
-        """Updates the progress bar as the song plays."""
-        duration = (video_info.get('duration') or 0) / playback_speed
+        """Keeps the player embed's progress bar current while the song plays.
+
+        The position comes from the audio source (frames actually played), so
+        pauses and live speed changes are reflected exactly. Times are song time.
+        """
+        duration = video_info.get('duration') or 0
         title, url = video_info['title'], video_info['webpage_url']
-        if playback_speed > 1.0:
-            player_title = f"{self.player_icon} Fast Playing"
-        elif playback_speed < 1.0:
-            player_title = f"{self.player_icon} Slow Playing"
-        else:
-            player_title = f"{self.player_icon} Now Playing"
-        # Count only time spent playing, so a pause doesn't advance the bar.
-        elapsed_time = 0.0
-        last_tick = time.monotonic()
-        last_shown = None
+        last_state = None
+        last_edit = 0.0
         # Stop when playback ends or another song has taken over the player.
         while (voice_client.is_playing() or voice_client.is_paused()) \
                 and self.current_video_info is video_info:
+            source = self.current_source
+            position = source.position if source is not None else 0.0
+            speed = self.current_playback_speed
+            state = (voice_client.is_paused(), speed)
             now = time.monotonic()
-            if voice_client.is_playing():
-                elapsed_time += now - last_tick
-            last_tick = now
 
-            # Poll every second, but edit the message only every ~5 s of playback
-            # (or once on pause) to stay within Discord's rate limits.
-            if last_shown is not None and elapsed_time - last_shown < 5 \
-                    and not (voice_client.is_paused() and elapsed_time != last_shown):
+            # Poll every second, but edit the message only every ~5 s while playing,
+            # or right away on pause/resume or a speed change (Discord rate limits).
+            if state == last_state and (state[0] or now - last_edit < 5):
                 await asyncio.sleep(1)
                 continue
-            last_shown = elapsed_time
+            last_state, last_edit = state, now
 
-            progress_percentage = min(elapsed_time / duration, 1.0) if duration else 0.0
+            progress_percentage = min(position / duration, 1.0) if duration else 0.0
             progress_bar = generate_progress_bar(progress_percentage)
 
             embed = discord.Embed(
-                title=player_title,
+                title=self._player_title(speed),
                 description=f"[{title}]({url})",
                 color=discord.Color.blurple()
             )
-            if thumbnail:
-                embed.set_thumbnail(url=thumbnail)
-            else:
-                embed.set_thumbnail(url="https://i.imgur.com/tSuXN8P.png")
+            embed.set_thumbnail(url=thumbnail or "https://i.imgur.com/tSuXN8P.png")
             embed.set_footer(
                 text=f"Requested by {requester.display_name}" if requester else "Requested by someone")
 
-            embed.clear_fields()
-            if len(self.queue) > 0:
-                next_song = self.queue[0]
-                next_url = next_song[0]
-                if not next_url.startswith('http'):
-                    next_song_field = f"[{next_url}]"
-                    embed.add_field(
-                        name="Up Next", value=next_song_field, inline=False)
-                else:
-                    next_song_field = f"[Next Song]({next_url})"
-                    embed.add_field(
-                        name="Up Next", value=next_song_field, inline=False)
+            if self.queue:
+                next_url = self.queue[0][0]
+                next_song_field = f"[Next Song]({next_url})" if next_url.startswith('http') else f"[{next_url}]"
+                embed.add_field(name="Up Next", value=next_song_field, inline=False)
 
             embed.add_field(
                 name="Progress",
-                value=f"[{format_time(elapsed_time)}] {progress_bar} {format_time(duration)}",
+                value=f"[{format_time(position)}] {progress_bar} {format_time(duration)}",
                 inline=False
             )
 
@@ -232,10 +242,73 @@ class MusicPlayer:
                 except discord.HTTPException as e:
                     log_debug(self.bot, f"Progress bar update failed: {e}")
 
-            if duration and elapsed_time >= duration:
-                break
-
             await asyncio.sleep(1)
+
+    async def change_speed(self, voice_client, step):
+        """Moves the current song one speed step (-1 slower, +1 faster) while it plays.
+
+        A new stream is started at the current position with the new speed, caught
+        up to the old one off the event loop, then swapped in, so the song continues
+        where it was. Returns the new speed, or None if nothing changed.
+        """
+        if self._speed_lock.locked():
+            return None  # a change is already in progress; ignore button spam
+        async with self._speed_lock:
+            old = self.current_source
+            info = self.current_video_info
+            wrapper = voice_client.source
+            if old is None or info is None or not isinstance(wrapper, discord.PCMVolumeTransformer) \
+                    or not (voice_client.is_playing() or voice_client.is_paused()):
+                return None
+
+            current = min(self.SPEEDS, key=lambda s: abs(s - self.current_playback_speed))
+            index = self.SPEEDS.index(current) + step
+            if not 0 <= index < len(self.SPEEDS):
+                return None
+            new_speed = self.SPEEDS[index]
+
+            new = self._make_source(info, self.current_stream_info, new_speed, start=old.position)
+            try:
+                await asyncio.to_thread(self._catch_up, new, old)
+            except Exception:
+                new.cleanup()
+                raise
+
+            # The song may have ended, been skipped or stopped meanwhile.
+            if self.current_video_info is not info or voice_client.source is not wrapper \
+                    or not (voice_client.is_playing() or voice_client.is_paused()):
+                new.cleanup()
+                return None
+
+            was_paused = voice_client.is_paused()
+            # Swapping resets discord.py's send clock, so timing stays steady.
+            voice_client.source = discord.PCMVolumeTransformer(new, volume=wrapper.volume)
+            if was_paused:
+                voice_client.pause()
+            self.current_source = new
+            self.current_playback_speed = new_speed
+
+            # The player thread may still be finishing a read() on the old stream;
+            # killing it now would end that read empty and stop playback.
+            async def cleanup_later():
+                await asyncio.sleep(1)
+                await asyncio.to_thread(wrapper.cleanup)
+            asyncio.create_task(cleanup_later())
+            return new_speed
+
+    @staticmethod
+    def _catch_up(new, old, timeout=15):
+        """Blocking: reads ahead in `new` until it reaches `old`'s position, then primes it.
+
+        Run in a worker thread. The old stream keeps playing while the new one
+        starts, so the new one has to skip what was played meanwhile.
+        """
+        new.prime()  # wait out yt-dlp/FFmpeg startup first; the old stream plays on meanwhile
+        deadline = time.monotonic() + timeout
+        while new.position < old.position and time.monotonic() < deadline:
+            if not new.read():
+                raise RuntimeError("Stream ended while changing speed")
+        new.prime()  # have the next frame ready for the swap
 
     @property
     def volume(self):
@@ -300,20 +373,15 @@ class MusicPlayer:
             self._record_request(info, playback_speed, requester)
 
             thumbnail_url = info.get('thumbnail')
+            self.current_source = None
             self.current_video_info = info
             self.current_media_url = info['webpage_url']
 
             await self.create_player_embed(channel, info['webpage_url'], info['title'], playback_speed, thumbnail_url, requester)
 
-            ffmpeg_options = self._get_ffmpeg_options(playback_speed)
-            cookie_file = self.cookie_file if self.cookie_file.is_file() else None
             log_debug(self.bot, f"Streaming {info['webpage_url']} | python: {sys.executable} | "
                                 f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
-            source = YTDLPAudio(
-                info['webpage_url'], executable=self.ffmpeg_path,
-                info=stream_info, cookie_file=cookie_file,
-                log_file=self.bot.data_dir / 'logs' / 'stream.log',
-                **ffmpeg_options)
+            source = self._make_source(info, stream_info, playback_speed, start=self.START_OFFSET)
 
             try:
                 # Wait for the first frame off the event loop so playback starts
@@ -332,6 +400,8 @@ class MusicPlayer:
                 raise
 
             self.is_playing = True
+            self.current_source = source
+            self.current_stream_info = stream_info
             asyncio.create_task(self.update_progress_bar(
                 voice_client, info, playback_speed, requester, thumbnail_url))
             return True
@@ -403,18 +473,23 @@ class MusicPlayer:
         except discord.HTTPException as e:
             log_error(self.bot, f"Failed to delete player message: {str(e)}")
 
-    def _get_ffmpeg_options(self, playback_speed):
-        """Returns the appropriate FFmpeg options depending on the playback speed."""
-        preload_time = 1  # seconds
+    def _make_source(self, info, stream_info, playback_speed, start):
+        """Builds the yt-dlp -> FFmpeg stream for a song, starting `start` seconds in."""
+        cookie_file = self.cookie_file if self.cookie_file.is_file() else None
+        return YTDLPAudio(
+            info['webpage_url'], executable=self.ffmpeg_path,
+            info=stream_info, cookie_file=cookie_file,
+            log_file=self.bot.data_dir / 'logs' / 'stream.log',
+            start=start, speed=playback_speed,
+            **self._get_ffmpeg_options(playback_speed, start))
+
+    def _get_ffmpeg_options(self, playback_speed, start=START_OFFSET):
+        """Returns the FFmpeg options for a playback speed and start position (seconds)."""
+        options = '-vn'
         if playback_speed != 1.0:
-            return {
-                'before_options': f'-ss {preload_time}',
-                'options': f'-vn -filter:a "asetrate=48000*{playback_speed},aresample=48000"'
-            }
-        return {
-            'before_options': f'-ss {preload_time}',
-            'options': '-vn',
-        }
+            # Resample to 48 kHz first so the speed factor is exact for any source rate.
+            options += f' -filter:a "aresample=48000,asetrate=48000*{playback_speed},aresample=48000"'
+        return {'before_options': f'-ss {start:.2f}', 'options': options}
 
     async def _play_next_in_queue(self):
         """Plays the next song in the queue, if available."""
