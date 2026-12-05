@@ -5,3 +5,4 @@ configs/config.json
 .venv/
 data/
 venv/
+configs/cookies.txt

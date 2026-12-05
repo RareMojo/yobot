@@ -12,6 +12,7 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.guild_whitelist = self.bot.config['guild_whitelist']
         self._initialize_core_db()
 
     def _initialize_core_db(self):
@@ -60,6 +61,14 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
             asyncio.create_task(self.bot.start_terminal_command_loop())
         except Exception as e:
             log_error(self.bot, f"Error welcoming Bot: {str(e)}")
+
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild: discord.Guild):
+        if guild.id not in self.guild_whitelist:
+            log_info(self.bot, f"Left guild not in whitelist: {guild.name} (ID: {guild.id})")
+            await guild.leave()
+        else:
+            log_info(self.bot, f"Joined whitelisted guild: {guild.name} (ID: {guild.id})")
 
     @commands.Cog.listener()
     async def block_dms(self, ctx: commands.Context) -> bool:

@@ -6,6 +6,7 @@ import time
 import re
 import os
 import sys
+import shutil
 from discord.ext import commands, tasks
 from utils.tools import format_time, generate_progress_bar
 from utils.logger import log_error, log_debug
@@ -23,10 +24,8 @@ class MusicPlayer:
         self.current_media_url = None
         self.max_media_duration = self.bot.config['max_media_duration']
         self.player_icon = ':notes: '
-        if sys.platform == 'win32':
-            self.ffmpeg_path = 'ffmpeg.exe'
-        elif sys.platform == 'linux':
-            self.ffmpeg_path = 'ffmpeg'
+        self.ffmpeg_path = shutil.which('ffmpeg') or 'ffmpeg'
+        self.cookie_file = self.bot.configs_dir / 'cookies.txt'
         self.disconnect_timer = None
         self.inactivity_duration = self.bot.config['inactivity_duration']
 
@@ -143,6 +142,7 @@ class MusicPlayer:
 
         url_regex = re.compile(
             r'^(https?://)?(www\.)?(youtube\.com|youtu\.?be)/.+$')
+        media_url = media_url.replace('music.', '') if media_url else None
         search_query = media_url if media_url and url_regex.match(
             media_url) else f'ytsearch1:{media_url}'
 
@@ -154,12 +154,15 @@ class MusicPlayer:
             'quiet': True,
             'postprocessors': [{
                 'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'opus',
+                'preferredcodec': 'mp3',
                 'preferredquality': '198',
             }],
+            'retries': 20,
             'writethumbnail': True,
             'outtmpl': 'thumbnails/%(id)s.%(ext)s',
         }
+        if self.cookie_file.is_file():
+            ydl_opts['cookiefile'] = str(self.cookie_file)
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
