@@ -5,6 +5,7 @@ import os
 from discord.ext import commands
 from dotenv import load_dotenv
 from discord_bot.terminal import terminal_command_loop
+from utils.db import Database
 
 load_dotenv()
 
@@ -54,6 +55,7 @@ class Bot(commands.Bot):
             self.config = json.load(f)
 
         self.display_name = self.config.get("bot_name")
+        self.db = Database(self.data_dir / "server_stats.db")
 
         super().__init__(command_prefix=self.config.get("prefix"), intents=intents)
         self.log.debug("Bot initialized.")

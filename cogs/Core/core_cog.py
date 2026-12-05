@@ -1,12 +1,33 @@
-import discord
-import sqlite3
 import asyncio
 import traceback
-from discord.ext import commands, tasks
+from datetime import timedelta
+
+import discord
 from discord import Forbidden, HTTPException, NotFound
-from utils.tools import update_with_discord, welcome_to_bot, generate_bar_chart, generate_pie_chart
+from discord.ext import commands
+
+from utils.charts import send_chart
+from utils.db import timeframe_filter
+from utils.discord_helpers import DAY_NAMES, update_with_discord, welcome_to_bot
 from utils.logger import log_debug, log_error, log_info
-from datetime import datetime, timedelta
+
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS command_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    user_name TEXT NOT NULL,
+    command_name TEXT NOT NULL,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_command_usage_guild_id ON command_usage (guild_id);
+'''
+
+STATS_GROUPS = {
+    'command': ("SELECT command_name, COUNT(*) AS count", "GROUP BY command_name"),
+    'hour': ("SELECT strftime('%H', timestamp) AS hour, COUNT(*) AS count", "GROUP BY hour"),
+    'day': ("SELECT strftime('%w', timestamp) AS day_of_week, COUNT(*) AS count", "GROUP BY day_of_week"),
+}
 
 
 class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bot."):
@@ -14,31 +35,11 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.guild_whitelist = self.bot.config['guild_whitelist']
-        self._initialize_core_db()
+        self.bot.db.executescript(SCHEMA)
 
-    def _initialize_core_db(self):
-        """Initialize the SQLite database and create the required tables."""
-        with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-            cursor = conn.cursor()
-
-            # some foreign key support
-            cursor.execute('PRAGMA foreign_keys = ON;')
-
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS command_usage (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    guild_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    user_name TEXT NOT NULL,
-                    command_name TEXT NOT NULL,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-
-            cursor.execute(
-                'CREATE INDEX IF NOT EXISTS idx_command_usage_guild_id ON command_usage (guild_id);')
-
-            conn.commit()
+    def bot_check(self, ctx: commands.Context) -> bool:
+        """Global check: commands only work in servers, not DMs."""
+        return ctx.guild is not None
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):
@@ -75,11 +76,8 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
 
     @commands.Cog.listener()
     async def on_ready(self):
-        try:
-            await welcome_to_bot(self.bot)
-            asyncio.create_task(self.bot.start_terminal_command_loop())
-        except Exception as e:
-            log_error(self.bot, f"Error welcoming Bot: {str(e)}")
+        await welcome_to_bot(self.bot)
+        asyncio.create_task(self.bot.start_terminal_command_loop())
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
@@ -88,10 +86,6 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
             await guild.leave()
         else:
             log_info(self.bot, f"Joined whitelisted guild: {guild.name} (ID: {guild.id})")
-
-    @commands.Cog.listener()
-    async def block_dms(self, ctx: commands.Context) -> bool:
-        return ctx.guild is not None
 
     @commands.hybrid_command(name="helpyobot", help="Displays help with available commands.")
     async def help_command(self, ctx: commands.Context):
@@ -236,20 +230,11 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     @commands.Cog.listener()
     async def on_command(self, ctx: commands.Context):
         """Log command usage when any command is invoked."""
-        command_name = ctx.command.name if ctx.command else "unknown"
-        user_id = ctx.author.id
-        user_name = ctx.author.display_name
-        guild_id = ctx.guild.id if ctx.guild else "DM"
-
-        with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-            cursor = conn.cursor()
-
-            cursor.execute('''
-                INSERT INTO command_usage (guild_id, command_name, user_id, user_name)
-                VALUES (?, ?, ?, ?)
-            ''', (guild_id, command_name, user_id, user_name))
-
-            conn.commit()
+        if ctx.guild is None:
+            return  # DMs are rejected by bot_check
+        await self.bot.db.aexecute(
+            'INSERT INTO command_usage (guild_id, command_name, user_id, user_name) VALUES (?, ?, ?, ?)',
+            (ctx.guild.id, ctx.command.name if ctx.command else "unknown", ctx.author.id, ctx.author.display_name))
 
     @commands.hybrid_command(
         name="commandstats",
@@ -257,10 +242,8 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     )
     @commands.has_guild_permissions(manage_messages=True)
     async def command_stats(self, ctx, timeframe: str = "all", user: discord.User = None, command_name: str = None, chart: str = None, group: str = "command"):
+        """Command usage stats by command/hour/day, optionally filtered by user or command, as text or a chart."""
         await ctx.defer()  # chart generation can exceed the 3s reply window
-        """
-        Consolidated command to show command usage stats based on timeframe, user, command_name, or chart.
-        """
         valid_timeframes = ["all", "today", "week", "month"]
         valid_charts = ["bar", "pie", None]
         valid_groups = ["command", "hour", "day"]
@@ -277,61 +260,28 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
             await ctx.send(f"Invalid group: {group}. Valid options are: 'command', 'hour', 'day'.", delete_after=12)
             return
 
-        try:
-            with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                cursor = conn.cursor()
+        select_clause, group_clause = STATS_GROUPS[group]
+        query = f"{select_clause} FROM command_usage WHERE guild_id = ?" + timeframe_filter(timeframe)
+        params = [ctx.guild.id]
+        if user:
+            query += " AND user_id = ?"
+            params.append(user.id)
+        if command_name:
+            query += " AND command_name = ?"
+            params.append(command_name)
+        query += f" {group_clause} ORDER BY count DESC"
+        results = await self.bot.db.afetchall(query, params)
 
-                params = [ctx.guild.id]
-                if group == 'command':
-                    select_clause = "SELECT command_name, COUNT(*) AS count"
-                    group_clause = "GROUP BY command_name"
-                elif group == 'hour':
-                    select_clause = "SELECT strftime('%H', timestamp) as hour, COUNT(*) AS count"
-                    group_clause = "GROUP BY hour"
-                elif group == 'day':
-                    select_clause = "SELECT strftime('%w', timestamp) as day_of_week, COUNT(*) AS count"
-                    group_clause = "GROUP BY day_of_week"
-
-                query = f"{select_clause} FROM command_usage WHERE guild_id = ?"
-
-                if timeframe == "today":
-                    query += " AND DATE(timestamp) = DATE('now')"
-                elif timeframe == "week":
-                    query += " AND timestamp >= DATE('now', '-7 days')"
-                elif timeframe == "month":
-                    query += " AND timestamp >= DATE('now', '-30 days')"
-
-                if user:
-                    query += " AND user_id = ?"
-                    params.append(str(user.id))
-
-                if command_name:
-                    query += " AND command_name = ?"
-                    params.append(command_name)
-
-                query += f" {group_clause} ORDER BY count DESC"
-
-                cursor.execute(query, params)
-                results = cursor.fetchall()
-
-                if results:
-                    if chart == "bar":
-                        title = f"Command Usage Stats by {group.title()} ({timeframe})"
-                        xlabel = group.title()
-                        ylabel = "Usage Count"
-                        await generate_bar_chart(ctx, results, title=title, xlabel=xlabel, ylabel=ylabel, group=group)
-                    elif chart == "pie":
-                        title = f"Command Usage Distribution by {group.title()} ({timeframe})"
-                        await generate_pie_chart(ctx, results, title=title, group=group)
-                    else:
-                        await self._send_text_stats(ctx, results, timeframe, user, command_name, group)
-                else:
-                    await ctx.send(f"No command usage data available for the selected filters.")
-
-        except sqlite3.Error as e:
-            await ctx.send(f"An error occurred with the database:\n{str(e)}")
-            log_error(
-                self.bot, f"Database error in command {ctx.command}: {str(e)}")
+        if not results:
+            await ctx.send("No command usage data available for the selected filters.")
+        elif chart == "bar":
+            await send_chart(ctx, 'bar', results, title=f"Command Usage Stats by {group.title()} ({timeframe})",
+                             xlabel=group.title(), ylabel="Usage Count", group=group)
+        elif chart == "pie":
+            await send_chart(ctx, 'pie', results, title=f"Command Usage Distribution by {group.title()} ({timeframe})",
+                             group=group)
+        else:
+            await self._send_text_stats(ctx, results, timeframe, user, command_name, group)
 
     async def _send_text_stats(self, ctx, results, timeframe, user, command_name, group):
         """
@@ -348,11 +298,8 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
             for hour, count in results:
                 message += f"- Hour {hour}: {count} uses\n"
         elif group == 'day':
-            day_mapping = ['Sunday', 'Monday', 'Tuesday',
-                           'Wednesday', 'Thursday', 'Friday', 'Saturday']
             for day_of_week, count in results:
-                day_name = day_mapping[int(day_of_week)]
-                message += f"- {day_name}: {count} uses\n"
+                message += f"- {DAY_NAMES[int(day_of_week)]}: {count} uses\n"
 
         await ctx.send(message)
 
@@ -363,8 +310,5 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
 
 
 async def setup(bot: commands.Bot):
-    try:
-        await bot.add_cog(CoreCog(bot))
-        log_debug(bot, "CoreCog loaded.")
-    except Exception as e:
-        log_error(bot, f"Error loading CoreCog: {str(e)}")
+    await bot.add_cog(CoreCog(bot))
+    log_debug(bot, "CoreCog loaded.")

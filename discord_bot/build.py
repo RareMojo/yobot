@@ -4,7 +4,7 @@ from pathlib import Path
 from discord import Intents
 from discord_bot.bot import Bot
 from utils.logger import Logger
-from utils.tools import get_new_config, fill_missing_config
+from utils.config import fill_missing_config, get_new_config
 
 
 class BuildBot(Bot):
