@@ -30,7 +30,9 @@ You can even try to create your own extensions without touching <i>ANY</i> of th
 | **Music** | `/play`, `/slowplay`, `/fastplay`, `/replay`, `/stop`, `/skip`, `/queue`, `/clear`, `/volume`, `/musicstats` |
 | **Quotes** | `/quote`, `/getquote`, `/addquote`, `/delquote`, `/listquotes` |
 
-The music player is controlled with reaction buttons on the "Now Playing" message: ⏮️ replay, ▶️ resume, ⏸️ pause, ⏹️ stop, ⏭️ skip, ❤️ like.
+The music player is controlled with reaction buttons on the "Now Playing" message: ⏮️ replay, ▶️ resume, ⏸️ pause, ⏹️ stop, ⏭️ skip, 🐢 slower, 🐇 faster, ❤️ like.
+
+🐢 and 🐇 step the current song between slow (0.75x), normal and fast (1.25x) without restarting it. The bot removes your reaction after each press so you can press again; that needs the **Manage Messages** permission in the music channel.
 
 `/prune <amount>` deletes the bot's own messages but leaves song requests and the player alone.
 
@@ -49,7 +51,7 @@ Type these into the bot's console window while it is running:
 | `wipebot` | Wipes the bot's configuration (asked again on next launch) |
 | `exit` | Shuts the bot down cleanly |
 
-You can create new terminal commands in `utils/terminal_cmds.py`.
+Type `aliases` for the short forms. To add a terminal command, write an async function in `utils/terminal_cmds.py` and add it to the `COMMANDS` table there.
 
 > :warning: *Please follow security guidelines!*
 
@@ -70,7 +72,7 @@ Open a **new** terminal after installing so FFmpeg and Deno are on your `PATH`.
 
 ### 2. Create the Discord application
 1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Under **Bot → Privileged Gateway Intents**, enable **Presence**, **Server Members**, and **Message Content**. The bot requests all intents and will not log in without them.
+2. Under **Bot → Privileged Gateway Intents**, enable **Server Members** and **Message Content**. The bot will not log in without them. (**Presence** is not needed.)
 3. Invite the bot to your server with the `bot` and `applications.commands` scopes.
 
 ### 3. Get the code and add your token
@@ -167,7 +169,28 @@ When a discord.py release supports `davey` 0.2:
 <br>
 
 ## Linux
-`start.sh` creates a venv with `python3` and starts the bot. Make sure `python3` is 3.12–3.14 and that `ffmpeg` and `deno` are installed. `start.sh` has not been updated for the changes above and still writes unused OpenAI keys into a new `.env`.
+`start.sh` does the same as `start.bat`: it uses `python3.14`, rebuilds the `venv` if it was made with another Python version, creates a `.env` with `DISCORD_TOKEN` if there is none, installs `requirements.txt` and starts the bot. Install `ffmpeg` and `deno` first.
+
+<br>
+
+## Development
+
+### Layout
+| Path | What it does |
+|---|---|
+| `cogs/Music/music_player.py` | `MusicPlayer`: the control API (`play`, `pause`, `resume`, `skip`, `stop`, `replay_current`, `like`, `set_volume`, `change_speed`, `queue_snapshot`, `now_playing`), the yt-dlp → FFmpeg stream, and the player message. Commands and buttons both call it. `add_listener` reports state changes (track start/end, pause, resume, stop, queue, volume, speed) |
+| `cogs/Music/music_stats.py` | All music SQL (requests, likes, skips, stats queries) |
+| `utils/db.py` | SQLite helper (WAL mode; async calls run in a worker thread) |
+| `utils/charts.py` | Stats charts, rendered in a worker process so playback never stutters |
+| `utils/config.py`, `utils/discord_helpers.py` | Config schema and updates; embeds, formatting, joining voice |
+| `utils/terminal_cmds.py` | Console commands (one table, `COMMANDS`) |
+
+### Tests
+```powershell
+venv\Scripts\python -m pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest
+```
+The tests use fakes instead of Discord. Tests marked `slow` play real audio through FFmpeg (no network needed) to check timing; skip them with `-m "not slow"`.
 
 <br>
 

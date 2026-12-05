@@ -6,3 +6,4 @@ configs/config.json
 data/
 venv/
 configs/cookies.txt
+.pytest_cache/
