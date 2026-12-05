@@ -8,6 +8,8 @@ import os
 import sys
 import shutil
 import subprocess
+import json
+import tempfile
 from discord.ext import commands, tasks
 from utils.tools import format_time, generate_progress_bar
 from utils.logger import log_error, log_debug
@@ -20,13 +22,23 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
     yt-dlp does the downloading and FFmpeg only decodes from its stdout.
     """
 
-    def __init__(self, url, *, executable, cookie_file=None, log_file=None,
+    def __init__(self, url, *, executable, info=None, cookie_file=None, log_file=None,
                  before_options=None, options=None):
         cmd = [sys.executable, '-m', 'yt_dlp', '-f', 'bestaudio/best', '--no-playlist',
                '-q', '-o', '-']
         if cookie_file:
             cmd += ['--cookies', str(cookie_file)]
-        cmd.append(url)
+        # Reuse the bot's own lookup (a sanitized info dict) when given: re-extracting
+        # in the subprocess, including YouTube's JS challenge, costs several seconds.
+        self._info_file = None
+        if info is not None:
+            with tempfile.NamedTemporaryFile('w', suffix='.info.json', delete=False,
+                                             encoding='utf-8') as f:
+                json.dump(info, f)
+            self._info_file = f.name
+            cmd += ['--load-info-json', self._info_file]
+        else:
+            cmd.append(url)
         # yt-dlp and FFmpeg diagnostics go to a log file instead of being discarded.
         self._log = open(log_file, 'ab') if log_file else subprocess.DEVNULL
         if log_file:
@@ -41,12 +53,43 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
                              before_options=before_options, options=options)
         except Exception:
             self._ytdlp.kill()
+            self._remove_info_file()
             raise
+
+    def _remove_info_file(self):
+        if self._info_file:
+            try:
+                os.remove(self._info_file)
+            except OSError:
+                pass
+            self._info_file = None
+
+    def prime(self):
+        """Blocks until the first audio frame is available (yt-dlp startup takes seconds).
+
+        Call this in a worker thread before voice_client.play(). discord.py's player
+        starts its 20ms send clock when playback begins; if the first read() blocks,
+        the player is behind its clock and bursts the backlog as fast as it can,
+        which listeners hear as the speed rubberbanding.
+        """
+        self._first_frame = super().read()
+
+    def read(self):
+        frame = getattr(self, '_first_frame', None)
+        if frame is not None:
+            self._first_frame = None
+            return frame
+        return super().read()
 
     def cleanup(self):
         super().cleanup()
         if self._ytdlp.poll() is None:
             self._ytdlp.kill()
+            try:
+                self._ytdlp.wait(timeout=5)  # release the info file before deleting it
+            except subprocess.TimeoutExpired:
+                pass
+        self._remove_info_file()
         if self._log is not subprocess.DEVNULL:
             self._log.close()
 
@@ -205,8 +248,11 @@ class MusicPlayer:
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(search_query, download=False)
+                # Run the lookup in a worker thread: it takes seconds and would
+                # otherwise freeze the whole bot (commands, heartbeats) meanwhile.
+                info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
                 info = info['entries'][0] if 'entries' in info else info
+                stream_info = ydl.sanitize_info(info)
                 media_url = info.get('url')
                 genre = info.get('genre', 'Unknown')
 
@@ -259,9 +305,17 @@ class MusicPlayer:
                                         f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
                     source = YTDLPAudio(
                         info['webpage_url'], executable=self.ffmpeg_path,
-                        cookie_file=cookie_file,
+                        info=stream_info, cookie_file=cookie_file,
                         log_file=self.bot.data_dir / 'logs' / 'stream.log',
                         **ffmpeg_options)
+
+                    # Wait for the first frame off the event loop so playback starts
+                    # in real time instead of bursting to catch up.
+                    await asyncio.to_thread(source.prime)
+                    if not voice_client.is_connected():
+                        source.cleanup()
+                        self.is_playing = False
+                        return
 
                     voice_client.play(discord.PCMVolumeTransformer(
                         source, volume=volume), after=self._after_play)
