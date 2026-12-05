@@ -161,18 +161,35 @@ class MusicPlayer:
 
     async def update_progress_bar(self, voice_client, video_info, playback_speed=1.0, requester=None, thumbnail=None):
         """Updates the progress bar as the song plays."""
-        duration = video_info['duration'] / playback_speed
+        duration = (video_info.get('duration') or 0) / playback_speed
         title, url = video_info['title'], video_info['webpage_url']
-        start_time = time.time()
         if playback_speed > 1.0:
             player_title = f"{self.player_icon} Fast Playing"
         elif playback_speed < 1.0:
             player_title = f"{self.player_icon} Slow Playing"
         else:
             player_title = f"{self.player_icon} Now Playing"
-        while voice_client.is_playing():
-            elapsed_time = time.time() - start_time
-            progress_percentage = min(elapsed_time / duration, 1.0)
+        # Count only time spent playing, so a pause doesn't advance the bar.
+        elapsed_time = 0.0
+        last_tick = time.monotonic()
+        last_shown = None
+        # Stop when playback ends or another song has taken over the player.
+        while (voice_client.is_playing() or voice_client.is_paused()) \
+                and self.current_video_info is video_info:
+            now = time.monotonic()
+            if voice_client.is_playing():
+                elapsed_time += now - last_tick
+            last_tick = now
+
+            # Poll every second, but edit the message only every ~5 s of playback
+            # (or once on pause) to stay within Discord's rate limits.
+            if last_shown is not None and elapsed_time - last_shown < 5 \
+                    and not (voice_client.is_paused() and elapsed_time != last_shown):
+                await asyncio.sleep(1)
+                continue
+            last_shown = elapsed_time
+
+            progress_percentage = min(elapsed_time / duration, 1.0) if duration else 0.0
             progress_bar = generate_progress_bar(progress_percentage)
 
             embed = discord.Embed(
@@ -212,14 +229,34 @@ class MusicPlayer:
                 except discord.NotFound:
                     self.player_message = None
                     break
+                except discord.HTTPException as e:
+                    log_debug(self.bot, f"Progress bar update failed: {e}")
 
-            await asyncio.sleep(5)
-
-            if elapsed_time >= duration:
+            if duration and elapsed_time >= duration:
                 break
 
-    async def play_youtube_audio(self, channel, voice_client, media_url=None, playback_speed=1.0, volume=0.2, requester=None):
-        """Plays YouTube audio and updates the player UI."""
+            await asyncio.sleep(1)
+
+    @property
+    def volume(self):
+        """Current volume as a PCMVolumeTransformer multiplier (config stores 0-100)."""
+        return self.bot.config.get('media_volume', 10) / 100
+
+    async def play_youtube_audio(self, channel, voice_client, media_url=None, playback_speed=1.0, volume=None, requester=None):
+        """Plays YouTube audio and updates the player UI.
+
+        If the song can't be played, the player state is reset and the next queued
+        song (if any) is tried, so a failed request never leaves the player stuck.
+        """
+        if not await self._start_song(channel, voice_client, media_url, playback_speed, volume, requester):
+            self.is_playing = False
+            self.current_video_info = None
+            self.current_media_url = None
+            if voice_client.is_connected() and not (voice_client.is_playing() or voice_client.is_paused()):
+                await self._play_next_in_queue()
+
+    async def _start_song(self, channel, voice_client, media_url, playback_speed, volume, requester):
+        """Looks up and starts one song. Returns True if playback started."""
         await self.cancel_disconnect_timer()
 
         url_regex = re.compile(
@@ -234,14 +271,7 @@ class MusicPlayer:
             'format': 'bestaudio/best',
             'noplaylist': True,
             'quiet': True,
-            'postprocessors': [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '198',
-            }],
             'retries': 20,
-            'writethumbnail': True,
-            'outtmpl': 'thumbnails/%(id)s.%(ext)s',
         }
         if self.cookie_file.is_file():
             ydl_opts['cookiefile'] = str(self.cookie_file)
@@ -251,83 +281,90 @@ class MusicPlayer:
                 # Run the lookup in a worker thread: it takes seconds and would
                 # otherwise freeze the whole bot (commands, heartbeats) meanwhile.
                 info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
-                info = info['entries'][0] if 'entries' in info else info
+                if 'entries' in info:
+                    if not info['entries']:
+                        await channel.send(f"No results found for: {media_url}", delete_after=12)
+                        return False
+                    info = info['entries'][0]
                 stream_info = ydl.sanitize_info(info)
-                media_url = info.get('url')
-                genre = info.get('genre', 'Unknown')
 
-                if info.get('duration') > self.max_media_duration:
-                    await channel.send("Sorry, I can't play songs longer than 2 hours.", delete_after=12)
-                    return
+            if (info.get('duration') or 0) > self.max_media_duration:
+                await channel.send(
+                    f"Sorry, I can't play songs longer than {format_time(self.max_media_duration)}.",
+                    delete_after=12)
+                return False
 
-                if not media_url:
-                    raise ValueError("Failed to extract media URL")
+            if not info.get('url'):
+                raise ValueError("Failed to extract media URL")
 
-                with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                    cursor = conn.cursor()
+            self._record_request(info, playback_speed, requester)
 
-                    media_title = info['title']
+            thumbnail_url = info.get('thumbnail')
+            self.current_video_info = info
+            self.current_media_url = info['webpage_url']
 
-                    cursor.execute('''
-                        INSERT INTO music_actions (
-                            guild_id,
-                            user_id,
-                            user_name,
-                            media_title,
-                            media_url,
-                            genre,
-                            playback_speed,
-                            duration,
-                            action
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'request')
-                    ''', (
-                        self.guild.id,
-                        requester.id if requester else None,
-                        requester.display_name if requester else 'Unknown',
-                        media_title,
-                        info['webpage_url'],
-                        genre,
-                        playback_speed,
-                        info['duration']
-                    ))
+            await self.create_player_embed(channel, info['webpage_url'], info['title'], playback_speed, thumbnail_url, requester)
 
-                    conn.commit()
+            ffmpeg_options = self._get_ffmpeg_options(playback_speed)
+            cookie_file = self.cookie_file if self.cookie_file.is_file() else None
+            log_debug(self.bot, f"Streaming {info['webpage_url']} | python: {sys.executable} | "
+                                f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
+            source = YTDLPAudio(
+                info['webpage_url'], executable=self.ffmpeg_path,
+                info=stream_info, cookie_file=cookie_file,
+                log_file=self.bot.data_dir / 'logs' / 'stream.log',
+                **ffmpeg_options)
 
-                    thumbnail_url = info['thumbnail']
-                    self.current_video_info = info
-                    self.current_media_url = self.current_video_info['webpage_url']
+            try:
+                # Wait for the first frame off the event loop so playback starts
+                # in real time instead of bursting to catch up.
+                await asyncio.to_thread(source.prime)
+                if not voice_client.is_connected():
+                    source.cleanup()
+                    return False
 
-                    await self.create_player_embed(channel, info['webpage_url'], info['title'], playback_speed, thumbnail_url, requester)
+                # Read the volume now, not when the song was requested, so /volume
+                # also applies to songs that were already queued.
+                voice_client.play(discord.PCMVolumeTransformer(
+                    source, volume=self.volume if volume is None else volume), after=self._after_play)
+            except Exception:
+                source.cleanup()
+                raise
 
-                    ffmpeg_options = self._get_ffmpeg_options(playback_speed)
-                    cookie_file = self.cookie_file if self.cookie_file.is_file() else None
-                    log_debug(self.bot, f"Streaming {info['webpage_url']} | python: {sys.executable} | "
-                                        f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
-                    source = YTDLPAudio(
-                        info['webpage_url'], executable=self.ffmpeg_path,
-                        info=stream_info, cookie_file=cookie_file,
-                        log_file=self.bot.data_dir / 'logs' / 'stream.log',
-                        **ffmpeg_options)
+            self.is_playing = True
+            asyncio.create_task(self.update_progress_bar(
+                voice_client, info, playback_speed, requester, thumbnail_url))
+            return True
 
-                    # Wait for the first frame off the event loop so playback starts
-                    # in real time instead of bursting to catch up.
-                    await asyncio.to_thread(source.prime)
-                    if not voice_client.is_connected():
-                        source.cleanup()
-                        self.is_playing = False
-                        return
-
-                    voice_client.play(discord.PCMVolumeTransformer(
-                        source, volume=volume), after=self._after_play)
-
-                    self.is_playing = True
-                    asyncio.create_task(self.update_progress_bar(
-                        voice_client, info, playback_speed, requester, thumbnail_url))
-
-        except sqlite3.Error as e:
-            log_error(self.bot, f"SQLite Error in play_youtube_audio: {e}")
         except Exception as e:
-            log_error(self.bot, f"Error in play_youtube_audio: {e}")
+            log_error(self.bot, f"Error in play_youtube_audio ({media_url}): {e}")
+            try:
+                await channel.send(f"Couldn't play: {media_url}", delete_after=12)
+            except discord.HTTPException:
+                pass
+            return False
+
+    def _record_request(self, info, playback_speed, requester):
+        """Stores a song request in the stats database. A DB error never stops playback."""
+        try:
+            with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
+                conn.execute('''
+                    INSERT INTO music_actions (
+                        guild_id, user_id, user_name, media_title, media_url,
+                        genre, playback_speed, duration, action
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'request')
+                ''', (
+                    self.guild.id,
+                    requester.id if requester else None,
+                    requester.display_name if requester else 'Unknown',
+                    info['title'],
+                    info['webpage_url'],
+                    info.get('genre') or 'Unknown',
+                    playback_speed,
+                    info.get('duration'),
+                ))
+        except sqlite3.Error as e:
+            log_error(self.bot, f"SQLite Error recording song request: {e}")
 
     def _after_play(self, error):
         """Callback function to be called after a song finishes playing."""
@@ -419,7 +456,12 @@ class MusicPlayer:
             voice_client = discord.utils.get(
                 self.bot.voice_clients, guild=self.guild)
 
-            if voice_client and not voice_client.is_playing():
+            # stop_playing() drops this player from the manager, so a newer player
+            # may own the voice connection by now; never cut that one off.
+            current = self.manager.players.get(self.guild.id)
+            if current is not None and current is not self and current.is_playing:
+                return
+            if voice_client and not (voice_client.is_playing() or voice_client.is_paused()):
                 await voice_client.disconnect()
                 log_debug(
                     self.bot, f"Disconnected from voice channel in guild '{self.guild.name}' due to inactivity.")

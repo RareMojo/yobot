@@ -7,6 +7,7 @@ from utils.logger import log_debug, log_error
 from utils.tools import update_config, create_embed, join_voice_channel, format_time, generate_bar_chart, generate_pie_chart
 from datetime import datetime
 from random import shuffle
+from typing import Optional
 
 
 class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from the internet with various effects."):
@@ -15,7 +16,6 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
         self.bot = bot
         self.music_channel_ids = self.bot.config['music_channel_ids']
         self.thumbnail = 'https://i.imgur.com/tSuXN8P.png'
-        self.media_volume = self.bot.config['media_volume'] / 100
         self.request_icon = ':satellite: '
         self.music_manager = MusicManager(self.bot)
         self._initialize_music_db()
@@ -76,7 +76,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
         else:
             music_player.is_playing = True
             try:
-                await music_player.play_youtube_audio(ctx.channel, voice_client, song, volume=self.media_volume, requester=ctx.author)
+                await music_player.play_youtube_audio(ctx.channel, voice_client, song, requester=ctx.author)
             except Exception as e:
                 await ctx.send(f"Error playing {song}:\n\nReport this to your server admin if you think this is a bug.")
                 log_error(self.bot, f"Error playing {song}: `{str(e)}`")
@@ -119,7 +119,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                     await music_player.add_to_queue(ctx, media_url, playback_speed)
                 else:
                     music_player.is_playing = True
-                    await music_player.play_youtube_audio(ctx.channel, voice_client, media_url, volume=self.media_volume, playback_speed=playback_speed, requester=ctx.author)
+                    await music_player.play_youtube_audio(ctx.channel, voice_client, media_url, playback_speed=playback_speed, requester=ctx.author)
         except sqlite3.Error as e:
             await ctx.send(f"Error playing the most recent song:\n\nReport this to your server admin if you think this is a bug.")
             log_error(
@@ -129,14 +129,14 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
     @commands.hybrid_command(name="slowplay", help="Plays a song at 0.75x speed.")
     async def slowplay(self, ctx, song: str):
         """Adds a song to the queue and plays at slow 0.75x speed."""
-        await self._play_with_speed(ctx, song, 0.75, "slowplay", self.media_volume)
+        await self._play_with_speed(ctx, song, 0.75, "slowplay")
 
     @commands.hybrid_command(name="fastplay", help="Plays a song at 1.25x speed.")
     async def fastplay(self, ctx, song: str):
         """Adds a song to the queue and plays at fast 1.25x speed."""
-        await self._play_with_speed(ctx, song, 1.25, "fastplay", self.media_volume)
+        await self._play_with_speed(ctx, song, 1.25, "fastplay")
 
-    async def _play_with_speed(self, ctx, song: str, speed: float, label: str, volume: int):
+    async def _play_with_speed(self, ctx, song: str, speed: float, label: str):
         """Helper to play songs with different speeds."""
         await ctx.defer()
         music_player = await self.music_manager.get_player(ctx.guild)
@@ -155,7 +155,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 await music_player.add_to_queue(ctx, song, speed)
             else:
                 music_player.is_playing = True
-                await music_player.play_youtube_audio(ctx.channel, voice_client, song, playback_speed=speed, volume=self.media_volume, requester=ctx.author)
+                await music_player.play_youtube_audio(ctx.channel, voice_client, song, playback_speed=speed, requester=ctx.author)
         except Exception as e:
             await ctx.send(f"Error playing {song} at {label} speed:\n\nReport this to your server admin if you think this is a bug.")
             log_error(
@@ -176,10 +176,10 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
             voice_client = discord.utils.get(
                 self.bot.voice_clients, guild=ctx.guild)
-            if voice_client and voice_client.is_playing():
+            if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
                 await ctx.send("Stopping audio and clearing the queue.", delete_after=12)
-                voice_client.stop()
                 music_player.queue.clear()
+                voice_client.stop()
                 await music_player.stop_playing()
 
             else:
@@ -192,7 +192,6 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
     @commands.hybrid_command(name="skip", help="Skips the current song.")
     async def skip(self, ctx):
         """Skips the current song."""
-        music_player = await self.music_manager.get_player(ctx.guild)
         if ctx.author.voice is None:
             await ctx.send("You need to be in a voice channel to use this command!", delete_after=12)
             return
@@ -200,71 +199,30 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             await ctx.send("You need to type in the music chat to use this command!", delete_after=12)
             return
 
-        voice_client = discord.utils.get(
-            self.bot.voice_clients, guild=ctx.guild)
-        if voice_client and voice_client.is_playing():
-            try:
-                with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                    conn.execute('PRAGMA foreign_keys = ON;')
-                    cursor = conn.cursor()
-                    media_url = music_player.current_media_url
-                    genre = "Unknown"
-                    if music_player.current_video_info.get('genre'):
-                        genre = genre[0]
-
-                    cursor.execute('''
-                        INSERT INTO music_actions (
-                            guild_id,
-                            user_id,
-                            user_name,
-                            media_title,
-                            media_url,
-                            genre,
-                            playback_speed,
-                            duration,
-                            action
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'skip')
-                    ''', (
-                        ctx.guild.id,
-                        ctx.author.id,
-                        ctx.author.display_name,
-                        music_player.current_video_info['title'],
-                        media_url,
-                        genre,
-                        music_player.current_playback_speed,
-                        music_player.current_video_info['duration']
-                    ))
-
-                    conn.commit()
-
-            except sqlite3.Error as e:
-                conn.rollback()
-                await ctx.send(f"Error while recording skip.")
-                log_error(self.bot, f"Error recording skip: {str(e)}")
-            except Exception as e:
-                await ctx.send(f"Error skipping song.\n\nReport this to your server admin if you think this is a bug.")
-                log_error(self.bot, f"Error skipping song: {str(e)}")
-
-            # stop() fires the after-play callback, which plays the next queued
-            # song or cleans up if the queue is empty.
-            voice_client.stop()
+        music_player = self.music_manager.players.get(ctx.guild.id)
+        if music_player and self._skip_current(ctx.guild, ctx.author, music_player):
             await ctx.send("Skipping song.", delete_after=12)
-
         else:
             await ctx.send("No audio is playing.", delete_after=12)
 
     @commands.hybrid_command(name="queue", help="Displays the current queue.")
     async def list_queue(self, ctx):
         """Lists the current queue."""
-        music_player = await self.music_manager.get_player(ctx.guild)
+        music_player = self.music_manager.players.get(ctx.guild.id)
 
-        if music_player.queue.is_empty():
+        if music_player is None or not music_player.queue:
             await ctx.send("The queue is empty.", delete_after=12)
             return
 
         queue_list = ""
-        for index, song in enumerate(music_player.queue._queue):
-            queue_list += f"{index + 1}. [{song.title}]({song.url}) requested by {song.requester.display_name}\n"
+        for index, (song, speed, requester, _channel) in enumerate(music_player.queue, start=1):
+            entry = f"<{song}>" if song.startswith('http') else song
+            speed_note = f" at {speed}x" if speed != 1.0 else ""
+            line = f"{index}. {entry}{speed_note} requested by {requester.display_name}\n"
+            if len(queue_list) + len(line) > 3800:  # embed descriptions max out at 4096
+                queue_list += f"...and {len(music_player.queue) - index + 1} more\n"
+                break
+            queue_list += line
 
         embed = create_embed(
             "Current Queue", f"Current queue:\n{queue_list}", discord.Color.blue(), self.thumbnail)
@@ -289,8 +247,8 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             log_error(self.bot, f"Error clearing the queue: {str(e)}")
 
     @commands.hybrid_command(name="volume", help="Sets the volume of the music player.")
-    async def set_volume(self, ctx, volume: int or None = None):
-        """Sets the volume of the music player."""
+    async def set_volume(self, ctx, volume: Optional[int] = None):
+        """Sets the volume of the music player (0-100). Applies now and to later songs."""
         try:
             if ctx.author.voice is None:
                 await ctx.send("You need to be in a voice channel to use this command!", delete_after=12)
@@ -301,7 +259,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
             if volume is None:
                 embed = create_embed(
-                    "Current Volume", f"The current volume is: {round(self.media_volume * 100)}\nUse /volume <0-100> to set the volume.", discord.Color.blue(), self.thumbnail)
+                    "Current Volume", f"The current volume is: {self.bot.config['media_volume']}\nUse /volume <0-100> to set the volume.", discord.Color.blue(), self.thumbnail)
                 await ctx.send(embed=embed)
                 return
             elif volume < 0 or volume > 100:
@@ -310,19 +268,19 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 await ctx.send(embed=embed)
                 return
 
+            # Players read this value when each song starts.
+            self.bot.config['media_volume'] = volume
+            update_config(self.bot.config_file, {"media_volume": volume})
+
             voice_client = discord.utils.get(
                 self.bot.voice_clients, guild=ctx.guild)
-
-            if voice_client and voice_client.is_playing():
+            if voice_client and isinstance(voice_client.source, discord.PCMVolumeTransformer):
                 # PCMVolumeTransformer takes a multiplier (1.0 = 100%), not a percentage.
                 voice_client.source.volume = volume / 100
-                self.media_volume = volume / 100
-                update_config(self.bot.config_file, {"media_volume": volume})
-                embed = create_embed(
-                    "Volume Set", f"Volume set to {volume}", discord.Color.green(), self.thumbnail)
-                await ctx.send(embed=embed)
-            else:
-                await ctx.send("No audio is playing.", delete_after=12)
+
+            embed = create_embed(
+                "Volume Set", f"Volume set to {volume}", discord.Color.green(), self.thumbnail)
+            await ctx.send(embed=embed)
         except Exception as e:
             await ctx.send(f"Error setting the volume:\n\nReport this to your server admin if you think this is a bug.")
             log_error(self.bot, f"Error setting the volume: {str(e)}")
@@ -382,6 +340,22 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             ))
             conn.commit()
 
+    def _skip_current(self, guild, user, music_player):
+        """Records a skip and stops the current song. Returns False if nothing is playing.
+
+        stop() fires the after-play callback, which plays the next queued song or
+        cleans up when the queue is empty, so don't call stop_playing() here.
+        """
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=guild)
+        if not voice_client or not (voice_client.is_playing() or voice_client.is_paused()):
+            return False
+        try:
+            self._record_music_action(guild, user, music_player, 'skip')
+        except sqlite3.Error as e:
+            log_error(self.bot, f"Error recording skip: {e}")
+        voice_client.stop()
+        return True
+
     async def _handle_player_control(self, emoji, message, user, music_player):
         guild = message.guild
         channel = message.channel
@@ -419,14 +393,8 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             if user.voice is None:
                 await channel.send("You need to be in a voice channel to use this command!", delete_after=12)
                 return
-            if not voice_client or not (voice_client.is_playing() or voice_client.is_paused()):
-                return
-            try:
-                self._record_music_action(guild, user, music_player, 'skip')
-            except sqlite3.Error as e:
-                log_error(self.bot, f"Error recording skip: {e}")
-            voice_client.stop()
-            await channel.send("Skipping song.", delete_after=12)
+            if self._skip_current(guild, user, music_player):
+                await channel.send("Skipping song.", delete_after=12)
 
         elif emoji == '❤️':
             if not music_player.current_video_info:
@@ -437,52 +405,6 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             except sqlite3.Error as e:
                 await channel.send("Error while recording like.", delete_after=12)
                 log_error(self.bot, f"Error recording like: {e}")
-
-    async def _play_recent_song(self, ctx, user: discord.User = None):
-        """Handles playing the most recent song requested by the user or another user."""
-        music_player = await self.music_manager.get_player(ctx.guild)
-        try:
-            if user is None:
-                user = ctx.author
-
-            user_id = str(user.id)
-
-            with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                cursor = conn.cursor()
-
-                cursor.execute('''
-                    SELECT media_title, media_url, playback_speed
-                    FROM music_actions 
-                    WHERE user_id = ? AND action = 'request' AND guild_id = ?
-                    ORDER BY timestamp DESC 
-                    LIMIT 1
-                ''', (user_id, ctx.guild.id))
-
-                recent_song = cursor.fetchone()
-
-                if recent_song is None:
-                    await ctx.send(f"{user.mention} hasn't requested any songs yet!", delete_after=12)
-                    return
-
-                media_title, media_url, playback_speed = recent_song
-                playback_speed = playback_speed or 1.0
-
-                voice_client = await join_voice_channel(self.bot, ctx, self.music_channel_ids)
-                if voice_client is None:
-                    return
-
-                await ctx.send(f"{self.request_icon} **Song Requested**\nAdded {user.mention}'s most recent song to the queue:\n{media_title} (at speed {playback_speed}x)")
-
-                if music_player.is_playing:
-                    music_player.queue.append((media_url, playback_speed, ctx.author, ctx.channel))
-                else:
-                    music_player.is_playing = True
-                    await music_player.play_youtube_audio(ctx.channel, voice_client, media_url, self.media_volume, playback_speed, user)
-        except sqlite3.Error as e:
-            await ctx.send(f"Error playing the most recent song.")
-            log_error(
-                self.bot, f"Error playing the most recent song: {str(e)}")
-            music_player.is_playing = False
 
     @commands.hybrid_command(name="musicstats", help="request/like/skip/duration | all/today/week/month | song/hour/day | bar/pie")
     async def music_stats(self, ctx, stat_type: str = "request", timeframe: str = "all", user: discord.Member = None, chart: str = None, group: str = "song"):
@@ -606,17 +528,30 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
-        """Handles the event when a member's voice state updates."""
+        """Cleans up the player when the bot leaves (or is kicked from) voice."""
         if member == self.bot.user:
             if before.channel and not after.channel:
-                guild = before.channel.guild
-                music_player = await self.bot.music_manager.get_player(guild)
-                await music_player.stop_playing()
+                # Look up without creating: a disconnect must not spawn a player.
+                music_player = self.music_manager.players.get(before.channel.guild.id)
+                if music_player is not None:
+                    music_player.queue.clear()
+                    await music_player.stop_playing()
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild):
         """Handles the event when the bot is removed from a guild."""
-        await self.bot.music_manager.cleanup_player(guild.id)
+        music_player = self.music_manager.players.get(guild.id)
+        if music_player is not None:
+            music_player.queue.clear()
+            await music_player.cancel_disconnect_timer()
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=guild)
+        if voice_client:
+            voice_client.stop()
+            try:
+                await voice_client.disconnect(force=True)
+            except Exception as e:
+                log_debug(self.bot, f"Voice disconnect after guild removal failed: {e}")
+        self.music_manager.cleanup_player(guild.id)
 
 
 async def setup(bot: commands.Bot):
