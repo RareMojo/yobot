@@ -4,7 +4,7 @@ from pathlib import Path
 from discord import Intents
 from discord_bot.bot import Bot
 from utils.logger import Logger
-from utils.tools import get_new_config
+from utils.tools import get_new_config, fill_missing_config
 
 
 class BuildBot(Bot):
@@ -101,21 +101,26 @@ class BuildBot(Bot):
           Creates a configuration file if one does not exist.
           Updates the configuration file if missing values are found.
         """
-        new_config = None
-
-        if not os.path.isfile(config_path):
+        # A missing or empty file (e.g. after the `wipebot` terminal command) gets a fresh config.
+        if not os.path.isfile(config_path) or os.path.getsize(config_path) == 0:
             print("Config file not found. Creating config file...")
-            new_config = get_new_config()
+            config = get_new_config()
         else:
             print("Config file found. Checking for missing config values...")
-
             with open(config_path, "r") as f:
-                config = json.load(f)
+                try:
+                    config = json.load(f)
+                except json.JSONDecodeError as e:
+                    # Don't overwrite a hand-edited file; say exactly where it's broken.
+                    print(f"\n{config_path} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}.")
+                    print("Fix the file (a trailing comma after the last item is a common cause) or delete it to start over.")
+                    raise SystemExit(1)
 
-            new_config = config
+            if not fill_missing_config(config):
+                return
 
         with open(config_path, "w") as f:
-            json.dump(new_config, f, indent=4)
+            json.dump(config, f, indent=4)
 
         print("Config file updated.")
 

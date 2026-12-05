@@ -59,42 +59,76 @@ async def welcome_to_bot(bot: commands.Bot) -> None:
         bot.log.error(f"Error in welcome_to_bot function: {str(e)}")
 
 
-def get_new_config():
+def _ask_text(prompt: str) -> str:
+    return input(f"{prompt}: ").strip()
+
+
+def _ask_id(prompt: str) -> int:
+    while True:
+        value = input(f"{prompt}: ").strip()
+        if value.isdigit():
+            return int(value)
+        print("  Please enter a numeric Discord ID (Developer Mode > right-click > Copy ID).")
+
+
+def _ask_id_list(prompt: str) -> list:
+    while True:
+        parts = [p.strip() for p in input(f"{prompt} (comma-separated): ").split(",") if p.strip()]
+        if parts and all(p.isdigit() for p in parts):
+            return [int(p) for p in parts]
+        print("  Please enter one or more numeric Discord IDs, separated by commas.")
+
+
+# Every config key, in file order: (key, prompt, ask function) for values only the
+# user can supply, or (key, default) for values with a sensible default.
+CONFIG_SCHEMA = [
+    ("owner_name", "Owner name", _ask_text),
+    ("owner_id", "Owner user ID", _ask_id),
+    ("prefix", "/"),
+    ("bot_name", "Bot name", _ask_text),
+    ("presence", ""),
+    ("log_level", "INFO"),
+    ("update_bot", True),
+    ("inactivity_duration", 300),
+    ("max_media_duration", 3600),
+    ("media_volume", 10),
+    ("music_channel_ids", "Music text channel ID(s)", _ask_id_list),
+    ("guild_whitelist", "Server ID(s) the bot may join", _ask_id_list),
+]
+
+
+def fill_missing_config(config: dict) -> bool:
     """
-    Generates a new configuration dictionary.
+    Adds any missing config keys, prompting in the console for values only the
+    user can supply and using defaults for the rest.
     Args:
-      None
+      config (dict): The configuration to complete in place.
+    Returns:
+      bool: True if anything was added.
+    """
+    changed = False
+    for key, *spec in CONFIG_SCHEMA:
+        if key in config:
+            continue
+        if len(spec) == 2:
+            prompt, ask = spec
+            config[key] = ask(prompt)
+        else:
+            config[key] = spec[0]
+        changed = True
+    return changed
+
+
+def get_new_config() -> dict:
+    """
+    Generates a new configuration dictionary, prompting for the values only the
+    user can supply.
     Returns:
       dict: A new configuration dictionary.
-    Examples:
-      >>> get_new_config()
-      {
-          "owner_name": "",
-          "owner_id": "",
-          "prefix": "",
-          "bot_name": "",
-          "presence": "",
-          "inactivity_duration": 300,
-          "max_media_duration": 3600,
-          "media_volume": 10,
-          "music_channel_ids": ["", ""],
-          "log_level": "INFO",
-          "update_bot": True,
-      }
     """
-    return {
-        "owner_name": input("Owner Name: "),
-        "owner_id": int(input("Owner ID: ")),
-        "prefix": "/",
-        "bot_name": input("Bot Name: "),
-        "presence": input("Presence: "),
-        "inactivity_duration": 300,
-        "max_media_duration": 3600,
-        "media_volume": 10,
-        "music_channel_ids": [int(input("Music Channel ID: ")), 12345678],
-        "log_level": "INFO",
-        "update_bot": True,
-    }
+    config = {}
+    fill_missing_config(config)
+    return config
 
 
 def update_config(config_file, new_data):
