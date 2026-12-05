@@ -1,23 +1,33 @@
 #!/bin/bash
+cd "$(dirname "$0")" || exit 1
 
 # Check if .env file exists, if not, create a default .env file
 if [ ! -f .env ]; then
-  cat > .env << EOL
-OPENAI_API_KEY=your_openai_key
-SERPAPI_API_KEY=your_serapi_key
-DISCORD_TOKEN=your_discord_bot_key
-DISCORD_GUILD_ID=your_discord_guild_id
-CHATBOT_CATEGORY_ID=your_chat_category_id
-CHATBOT_THREADS_ID=your_chat_threads_id
-OPENAI_MODEL="gpt-3.5-turbo-16k"
-EOL
+  echo "DISCORD_TOKEN=your_discord_bot_key" > .env
 fi
 
-# Create a virtual environment
-python3 -m venv venv
+# Python version for the bot. Pinned to 3.14 because davey 0.1.x (needed for
+# working voice with discord.py 2.7.1) has no Python 3.15 build. See requirements.txt.
+PY_VERSION=3.14
+PYTHON="python${PY_VERSION}"
 
-# Install requirements
-venv/bin/pip install -r requirements.txt
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+  echo "Python ${PY_VERSION} is not installed (looked for ${PYTHON} on PATH)."
+  exit 1
+fi
 
-# Launch src/main.py
+# Create the virtual environment, or rebuild it if it uses a different Python version
+if [ -f venv/pyvenv.cfg ] && ! grep -Eq "^version *= *${PY_VERSION}\." venv/pyvenv.cfg; then
+  echo "Existing venv uses a different Python version. Rebuilding it with Python ${PY_VERSION}..."
+  rm -rf venv
+fi
+if [ ! -f venv/pyvenv.cfg ]; then
+  "$PYTHON" -m venv venv || exit 1
+fi
+
+# Update pip and install requirements
+venv/bin/python -m pip install --upgrade pip
+venv/bin/python -m pip install -r requirements.txt
+
+# Launch main.py
 venv/bin/python main.py

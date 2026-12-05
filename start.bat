@@ -2,12 +2,7 @@
 
 REM Check if .env file exists, if not, create a default .env file
 if not exist .env (
-  (
-  echo DISCORD_TOKEN=your_discord_bot_key
-  echo DISCORD_GUILD_ID=your_discord_guild_id
-  echo CHATBOT_CATEGORY_ID=your_chat_category_id
-  echo CHATBOT_THREADS_ID=your_chat_threads_id
-  ) > .env
+  echo DISCORD_TOKEN=your_discord_bot_key> .env
 )
 
 REM Python version for the bot. Pinned to 3.14 because davey 0.1.x (needed for
