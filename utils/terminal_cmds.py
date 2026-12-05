@@ -1,484 +1,217 @@
+"""Console commands. Add one by writing an async function and listing it in COMMANDS."""
+import asyncio
 import json
 import logging
-import traceback
+import threading
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Optional
+
 import discord
 from discord.ext import commands
-from utils.tools import get_boolean_input, update_config
+
+from utils.config import update_config
+
+BLACK, CYAN, GREEN, PURPLE, BOLD, RESET = ("\u001b[30m", "\u001b[36m", "\u001b[32m",
+                                            "\u001b[35m", "\u001b[1m", "\u001b[0m")
 
 
-# Terminal Commands Functions
-async def toggle_debug_mode(bot: commands.Bot) -> None:
+# ------------------------------------------------------------------ prompts
+async def ainput(prompt: str = "") -> str:
+    """input() without blocking the event loop.
+
+    Runs in a daemon thread so a pending prompt never keeps the process alive at
+    exit. Raises EOFError when the console has no input (e.g. stdin closed).
     """
-    Toggles debug mode.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Side Effects:
-      Updates the config file.
-    Examples:
-      >>> await toggle_debug_mode(bot)
-    """
-    config_file = bot.config_file
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
 
-    with open(config_file, "r") as f:
-        config = json.load(f)
+    def settle(setter, value):
+        if not future.done():
+            setter(value)
 
-    try:
-        if config.get("log_level") == "DEBUG":
-            bot.log.info("Disabling debug mode...")
-
-            try:
-                new_data = {"log_level": "INFO"}
-                update_config(config_file, new_data)
-
-            except Exception as e:
-                bot.log.debug(f"Failed to update the configuration file: {str(e)}")
-                return bot.log.warning("Failed to disable debug mode.")
-
-            bot.log.info("Restarting to apply changes...")
-
+    def read():
+        try:
+            value = input(prompt)
+        except BaseException as e:  # EOFError, KeyboardInterrupt
+            loop.call_soon_threadsafe(settle, future.set_exception, e)
         else:
-            bot.log.info("Enabling debug mode...")
+            loop.call_soon_threadsafe(settle, future.set_result, value)
 
-            try:
-                new_data = {"log_level": "DEBUG"}
-                update_config(config_file, new_data)
-
-            except Exception as e:
-                bot.log.debug(f"Failed to update the configuration file: {str(e)}")
-                return bot.log.warning("Failed to enable debug mode.")
-
-            bot.log.setLevel(logging.DEBUG)
-            bot.log.info("Restarting to apply changes...")
-
-        input("Press ENTER to EXIT.")
-        await bot.stop_bot()
-
-    except FileNotFoundError:
-        bot.log.warning(f"Config file {bot.config} not found.")
-    except KeyError:
-        bot.log.warning(f"Key not found in config file {bot.config}.")
-    except Exception as e:
-        bot.log.warning(f"An error occurred while toggling debug mode: {str(e)}")
-    else:
-        bot.log.debug("Debug mode toggled successfully.")
+    threading.Thread(target=read, name="console-input", daemon=True).start()
+    return await future
 
 
-async def wipe_config(bot: commands.Bot) -> None:
-    """
-    Wipes the config file and shuts down the bot.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Side Effects:
-      Wipes the config file and shuts down the bot.
-    Examples:
-      >>> await wipe_config(bot)
-    """
-    try:
-        bot.log.warning("This will wipe the config file and shut down Bot.")
-        wipe = get_boolean_input(
-            bot, "Do you want to wipe the config file? (y/n) ")
-
-        if wipe == True:
-            wipe_confirm = get_boolean_input(
-                bot, "Are you sure you want to wipe config and restart? (y/n) "
-            )
-
-            if wipe_confirm == True:
-                with open(bot.config_file, "w") as f:
-                    f.write("")
-
-                bot.log.info("Config file wiped.")
-                bot.log.warning("Bot will now shut down.")
-                await exit_bot_terminal(bot)
-
-            else:
-                bot.log.info("Config file not wiped.")
-
-        else:
-            bot.log.info("Config file not wiped.")
-
-    except FileNotFoundError as e:
-        bot.log.debug(f"Config file not found: {str(e)}")
-    except Exception as e:
-        bot.log.error(f"An error occurred while wiping the config file: {str(e)}")
+async def confirm(bot: commands.Bot, prompt: str) -> bool:
+    """Asks a yes/no question until it gets an answer."""
+    while True:
+        answer = (await ainput(prompt)).strip().lower()
+        if answer in ("true", "t", "yes", "y"):
+            return True
+        if answer in ("false", "f", "no", "n"):
+            return False
+        bot.log.warning("Invalid input. Try again.")
 
 
-async def exit_bot_terminal(bot: commands.Bot) -> None:
-    """
-    Shuts down the bot.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> exit_bot_terminal(bot)
-    """
-    try:
-        bot.log.debug("Shutting down Bot...")
-        await bot.stop_bot()
-    except Exception as e:
-        bot.log.error(f"Error shutting down Bot: {str(e)}")
+def read_config(bot: commands.Bot) -> dict:
+    with open(bot.config_file, "r") as f:
+        return json.load(f)
+
+
+# ----------------------------------------------------------------- commands
+async def exit_bot(bot: commands.Bot) -> None:
+    bot.log.debug("Shutting down Bot...")
+    await bot.stop_bot()
+
+
+async def show_help(bot: commands.Bot) -> None:
+    bot.log.info(f"{BLACK}{'-' * 24}[ {PURPLE}{BOLD}Available commands{RESET}{BLACK} ]{'-' * 24}{RESET}")
+    bot.log.info("")
+    bot.log.info(f"{CYAN}Simply type the command you want to execute and press enter.{RESET}")
+    bot.log.info(f"{CYAN}A brief description of the command will be displayed below.{RESET}")
+    bot.log.info("")
+    for command in COMMANDS:
+        bot.log.info(f"{GREEN}{command.name:<30}{BLACK}- {command.help:<45}{RESET}")
+    bot.log.info("")
+    bot.log.info(f"{BLACK}{'-' * 22}[ {PURPLE}{BOLD}End available commands{RESET}{BLACK} ]{'-' * 22}{RESET}")
+
+
+async def show_aliases(bot: commands.Bot) -> None:
+    bot.log.info(f"{BLACK}{'-' * 24}[ {PURPLE}{BOLD}Command Aliases{RESET}{BLACK} ]{'-' * 24}{RESET}")
+    bot.log.info("")
+    for command in COMMANDS:
+        aliases = ", ".join(command.aliases)
+        bot.log.info(f"{GREEN}{command.name:<30}{BLACK}- {aliases:<45}{RESET}")
+    bot.log.info("")
+    bot.log.info(f"{BLACK}{'-' * 22}[ {PURPLE}{BOLD}End command aliases{RESET}{BLACK} ]{'-' * 22}{RESET}")
+
+
+async def ping(bot: commands.Bot) -> None:
+    bot.log.info("Pong!")
 
 
 async def set_bot_name(bot: commands.Bot) -> None:
-    """
-    Sets the bot name.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> await set_bot_name(bot)
-    """
-    config_file = bot.config_file
-
-    with open(config_file, "r") as f:
-        config = json.load(f)
-
+    current = read_config(bot).get("bot_name")
+    bot.log.info(f"Current name: {current}")
+    if not await confirm(bot, "Do you want to change the bot name? (y/n) "):
+        bot.log.info("Name not changed.")
+        return
+    new_name = await ainput("Enter new bot name: ")
     try:
-        bot.log.debug("Setting bot name...")
-        bot.log.info(f"Current name: {config.get('bot_name')}")
-        change_bot_name = get_boolean_input(
-            bot, "Do you want to change the bot name? (y/n) "
-        )
-
-        if change_bot_name == True:
-            new_name = input("Enter new bot name: ")
-
-            try:
-                await bot.user.edit(username=new_name)
-                bot.log.info(
-                    "Config change, bot_name: {} -> {}".format(
-                        config.get("bot_name"), new_name
-                    )
-                )
-
-                update_config(bot.config_file, {"bot_name": new_name})
-                bot.config["bot_name"] = new_name
-                bot.display_name = new_name
-
-            except Exception as e:
-                bot.log.error("Error: {}".format(e))
-                bot.log.warning("Bot name not changed on Discord servers.")
-        else:
-            bot.log.info("Name not changed.")
-
-    except Exception as e:
-        bot.log.error("Error: {}".format(e))
-        traceback.print_exc()
-
-
-async def set_bot_avatar(bot: commands.Bot) -> None:
-    """
-    Sets the bot avatar.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> await set_bot_avatar(bot)
-    """
-    try:
-        config_file = bot.config_file
-        bot.log.debug("Setting bot avatar...")
-        bot.log.info(
-            "This sets the avatar to the image at ../resources/images/avatar.png"
-        )
-        change_avatar = get_boolean_input(
-            bot, "Do you want to change the avatar? (y/n) "
-        )
-        successful = True
-
-        with open(bot.avatar_file, "rb") as f:
-            new_avatar = f.read()
-
-        if change_avatar == True:
-            try:
-                await bot.user.edit(avatar=new_avatar)
-            except Exception as e:
-                bot.log.error("Error: {}".format(e))
-                bot.log.warning("Avatar not changed on Discord servers.")
-                bot.log.warning(
-                    "It will automatically be changed on the next startup.")
-                successful = False
-
-            if successful == True:
-                try:
-                    new_data = {"update_bot": True}
-                    update_config(config_file, new_data)
-                except Exception as e:
-                    bot.log.debug(
-                        f"Failed to update the configuration file: {str(e)}")
-                    return bot.log.warning("Failed to set update flag.")
-
-            if successful == True:
-                bot.log.info("Avatar changed.")
-        else:
-            bot.log.info("Avatar not changed.")
-
-    except Exception as e:
-        bot.log.error("Error: {}".format(e))
+        await bot.user.edit(username=new_name)
+    except discord.HTTPException as e:
+        bot.log.error(f"Error: {e}")
+        bot.log.warning("Bot name not changed on Discord servers.")
+        return
+    update_config(bot.config_file, {"bot_name": new_name})
+    bot.config["bot_name"] = new_name
+    bot.display_name = new_name
+    bot.log.info(f"Config change, bot_name: {current} -> {new_name}")
 
 
 async def set_bot_presence(bot: commands.Bot) -> None:
-    """
-    Sets the bot presence.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> await set_bot_presence(bot)
-    """
+    current = read_config(bot).get("presence")
+    bot.log.info(f"Current presence: {current}")
+    if not await confirm(bot, "Do you want to change the presence? (y/n) "):
+        bot.log.info("Presence not changed.")
+        return
+    new_presence = await ainput("Enter new presence: ")
+    update_config(bot.config_file, {"update_bot": True, "presence": new_presence})
     try:
-        config_file = bot.config_file
-        with open(config_file, "r") as f:
-            config = json.load(f)
-
-        bot.log.info("Current presence: {}".format(config.get("presence")))
-        update_presence = get_boolean_input(
-            bot, "Do you want to change the presence? (y/n) "
-        )
-
-        if update_presence == True:
-            new_presence = input("Enter new presence: ")
-
-            try:
-                new_data = {"update_bot": True, "presence": new_presence}
-                update_config(config_file, new_data)
-
-            except Exception as e:
-                bot.log.debug(f"Failed to update the configuration file: {str(e)}")
-                return bot.log.warning("Failed to set update flag.")
-
-            try:
-                await bot.change_presence(activity=discord.Game(name=new_presence))
-                bot.log.info(
-                    "Config change, presence: {} -> {}".format(
-                        config.get("presence"), new_presence
-                    )
-                )
-
-            except Exception as e:
-                bot.log.error("Error: {}".format(e))
-                bot.log.warning("Presence not changed.")
-        else:
-            bot.log.info("Presence not changed.")
-
-    except Exception as e:
-        bot.log.debug(f"Error in set_bot_presence: {traceback.format_exc()}")
-        bot.log.error(f"Error in set_bot_presence: {str(e)}")
+        await bot.change_presence(activity=discord.Game(name=new_presence))
+    except discord.HTTPException as e:
+        bot.log.error(f"Error: {e}")
+        bot.log.warning("Presence not changed.")
+        return
+    bot.log.info(f"Config change, presence: {current} -> {new_presence}")
 
 
-async def sync_commands(bot: commands.Bot) -> None:
-    """
-    Synchronizes commands with Discord.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> await sync_commands(bot)
-    """
-    bot.log.debug("Synchronizing commands...")
-
+async def set_bot_avatar(bot: commands.Bot) -> None:
+    bot.log.info("This sets the avatar to the image at assets/images/avatar.png")
+    if not await confirm(bot, "Do you want to change the avatar? (y/n) "):
+        bot.log.info("Avatar not changed.")
+        return
+    with open(bot.avatar_file, "rb") as f:
+        new_avatar = f.read()
     try:
-        config = bot.config
-        bot.log.debug("Synchronizing commands...")
-        synchronize = get_boolean_input(
-            bot, "Do you want to synchronize commands? (y/n) "
-        )
-
-        if synchronize == True:
-            # Try to update commands on Discord servers.
-            bot.log.debug("Updating commands on Discord servers...")
-            sync_list = await bot.tree.sync()
-            bot.log.info(f"{len(sync_list)} commands synchronized.")
-            config["update_bot"] = True
-        else:
-            bot.log.info("Commands not synchronized.")
-
-    except Exception as e:
-        bot.log.error(f"Error in sync_commands: {str(e)}")
-        bot.log.error("Commands not synchronized.")
+        await bot.user.edit(avatar=new_avatar)
+    except discord.HTTPException as e:
+        bot.log.error(f"Error: {e}")
+        bot.log.warning("Avatar not changed on Discord servers.")
+        bot.log.warning("It will automatically be changed on the next startup.")
+        return
+    update_config(bot.config_file, {"update_bot": True})
+    bot.log.info("Avatar changed.")
 
 
 async def set_owner(bot: commands.Bot) -> None:
-    """
-    Sets the owner of the bot.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> await set_owner(bot)
-    """
-    try:
-        config_file = bot.config_file
-
-        with open(config_file, "r") as f:
-            config = json.load(f)
-
-        bot.log.info(
-            f"Current owner: {config.get('owner_name')}"
-        )
-        change_owner_name = get_boolean_input(
-            bot, "Do you want to change bot owner? (y/n) "
-        )
-
-        if change_owner_name == True:
-            new_owner_name = input("Enter new owner name: ")
-
-            try:
-                new_data = {
-                    "update_bot": True,
-                    "owner_name": new_owner_name,
-                }
-                update_config(config_file, new_data)
-
-            except Exception as e:
-                bot.log.debug(f"Failed to update the configuration file: {str(e)}")
-                return bot.log.warning("Failed to set update flag.")
-
-            bot.log.info(
-                "Config change, owner_name: {} -> {}".format(
-                    config.get("owner_name"), new_owner_name
-                )
-            )
-        else:
-            bot.log.info("Owner not changed.")
-
-    except Exception as e:
-        bot.log.error(f"Error in set_owner function: {str(e)}")
+    current = read_config(bot).get("owner_name")
+    bot.log.info(f"Current owner: {current}")
+    if not await confirm(bot, "Do you want to change bot owner? (y/n) "):
+        bot.log.info("Owner not changed.")
+        return
+    new_owner_name = await ainput("Enter new owner name: ")
+    update_config(bot.config_file, {"update_bot": True, "owner_name": new_owner_name})
+    bot.log.info(f"Config change, owner_name: {current} -> {new_owner_name}")
 
 
-def show_help(bot: commands.Bot) -> None:
-    """
-    Displays a list of available commands.
-    Args:
-      bot (Bot): The bot instance.
-    Returns:
-      None
-    Examples:
-      >>> show_help(bot)
-    """
-    black = "\u001b[30m"
-    cyan = "\u001b[36m"
-    green = "\u001b[32m"
-    purple = "\u001b[35m"
-    bold = "\u001b[1m"
-    reset = "\u001b[0m"
-    commands = {
-        "exit": "Shuts Bot and the script down.",
-        "help": "Displays this message.",
-        "ping": "Pongs.",
-        "setbotname": "Changes the current Bot name.",
-        "setpresence": "Changes the current Bot presence.",
-        "setavatar": "Changes the current Bot avatar.",
-        "setowner": "Sets the owner of the bot.",
-        "reload": "Synchronizes commands with Discord.",
-        "wipebot": 'Wipes the bot"s configuration files.',
-        "aliases": "Lists all command aliases.",
-        "debug": "Toggles debug mode.",
-    }
-
-    try:
-        bot.log.debug("Starting show_help function...")
-        bot.log.info(
-            f"{black}{'-' * 24}[ {purple}{bold}Available commands{reset}{black} ]{'-' * 24}{reset}"
-        )
-        bot.log.info("")
-        bot.log.info(
-            f"{cyan}Simply type the command you want to execute and press enter.{reset}"
-        )
-        bot.log.info(
-            f"{cyan}A brief description of the command will be displayed below.{reset}"
-        )
-        bot.log.info("")
-
-        for command, description in commands.items():
-            bot.log.info(
-                f"{green}{command}{' ' * (30 - len(command))}{black}- {description}{' ' * (45 - len(description))}{reset}"
-            )
-        bot.log.info("")
-        bot.log.info(
-            f"{black}{'-' * 22}[ {purple}{bold}End available commands{reset}{black} ]{'-' * 22}{reset}"
-        )
-        bot.log.debug("Exiting show_help function...")
-
-    except Exception as e:
-        bot.log.error(f"Error in show_help function: {str(e)}")
-        traceback.print_exc()
+async def sync_commands(bot: commands.Bot) -> None:
+    if not await confirm(bot, "Do you want to synchronize commands? (y/n) "):
+        bot.log.info("Commands not synchronized.")
+        return
+    bot.log.debug("Updating commands on Discord servers...")
+    sync_list = await bot.tree.sync()
+    bot.log.info(f"{len(sync_list)} commands synchronized.")
+    bot.config["update_bot"] = True
 
 
-def show_aliases(bot: commands.Bot) -> None:
-    """
-    Prints a list of command aliases.
-    Args:
-      bot (Bot): The bot instance.
-    Side Effects:
-      Prints a list of command aliases to the console.
-    Examples:
-      >>> show_aliases(bot)
-    """
-    black = "\u001b[30m"
-    purple = "\u001b[35m"
-    green = "\u001b[32m"
-    bold = "\u001b[1m"
-    reset = "\u001b[0m"
-    aliases = {
-        "exit": ["quit", "shutdown"],
-        "help": ["h", "?"],
-        "ping": ["p"],
-        "setbotname": ["setbot", "sbn"],
-        "setpresence": ["setbotpres", "sbp"],
-        "setavatar": ["setava", "sba"],
-        "setowner": ["setown"],
-        "reload": ["sync", "r"],
-        "wipebot": ["wipeconfig", "wipe", "wb"],
-        "alias": ["aliases", "a"],
-        "debug": ["d"],
-    }
-
-    try:
-        bot.log.debug("Starting show_aliases function...")
-        bot.log.info(
-            f"{black}{'-' * 24}[ {purple}{bold}Command Aliases{reset}{black} ]{'-' * 24}{reset}"
-        )
-        bot.log.info("")
-
-        for command, alias_list in aliases.items():
-            aliases_str = ", ".join(alias_list)
-            bot.log.info(
-                f"{green}{command}{' ' * (30 - len(command))}{black}- {aliases_str}{' ' * (45 - len(aliases_str))}{reset}"
-            )
-        bot.log.info("")
-        bot.log.info(
-            f"{black}{'-' * 22}[ {purple}{bold}End command aliases{reset}{black} ]{'-' * 22}{reset}"
-        )
-        bot.log.debug("Exiting show_aliases function...")
-
-    except Exception as e:
-        bot.log.error(f"Error in show_aliases function: {str(e)}")
-        traceback.print_exc()
+async def wipe_config(bot: commands.Bot) -> None:
+    bot.log.warning("This will wipe the config file and shut down Bot.")
+    if not (await confirm(bot, "Do you want to wipe the config file? (y/n) ")
+            and await confirm(bot, "Are you sure you want to wipe config and restart? (y/n) ")):
+        bot.log.info("Config file not wiped.")
+        return
+    with open(bot.config_file, "w") as f:
+        f.write("")
+    bot.log.info("Config file wiped.")
+    bot.log.warning("Bot will now shut down.")
+    await bot.stop_bot()
 
 
-def ping(bot: commands.Bot) -> None:
-    """
-    Prints 'Pong!' to the console.
-    Args:
-      bot (Bot): The bot instance.
-    Side Effects:
-      Prints 'Pong!' to the console.
-    Examples:
-      >>> ping(bot)
-      Pong!
-    """
-    try:
-        bot.log.info("Pong!")
-    except Exception as e:
-        bot.log.error(f"Error in ping function: {str(e)}")
+async def toggle_debug_mode(bot: commands.Bot) -> None:
+    enable = read_config(bot).get("log_level") != "DEBUG"
+    bot.log.info("Enabling debug mode..." if enable else "Disabling debug mode...")
+    update_config(bot.config_file, {"log_level": "DEBUG" if enable else "INFO"})
+    if enable:
+        bot.log.setLevel(logging.DEBUG)
+    bot.log.info("Restarting to apply changes...")
+    await ainput("Press ENTER to EXIT.")
+    await bot.stop_bot()
+
+
+@dataclass(frozen=True)
+class TerminalCommand:
+    name: str
+    aliases: tuple
+    help: str
+    func: Callable[[commands.Bot], Awaitable[None]]
+
+
+COMMANDS = [
+    TerminalCommand("exit", ("quit", "shutdown"), "Shuts Bot and the script down.", exit_bot),
+    TerminalCommand("help", ("h", "?"), "Displays this message.", show_help),
+    TerminalCommand("ping", ("p",), "Pongs.", ping),
+    TerminalCommand("setbotname", ("setbot", "sbn"), "Changes the current Bot name.", set_bot_name),
+    TerminalCommand("setpresence", ("setpres", "sp"), "Changes the current Bot presence.", set_bot_presence),
+    TerminalCommand("setavatar", ("setava", "sa"), "Changes the current Bot avatar.", set_bot_avatar),
+    TerminalCommand("setowner", ("setown",), "Sets the owner of the bot.", set_owner),
+    TerminalCommand("reload", ("sync", "r"), "Synchronizes commands with Discord.", sync_commands),
+    TerminalCommand("wipebot", ("wipeconfig", "wipe", "wb"), "Wipes the bot's configuration files.", wipe_config),
+    TerminalCommand("aliases", ("alias", "a"), "Lists all command aliases.", show_aliases),
+    TerminalCommand("debug", ("d",), "Toggles debug mode.", toggle_debug_mode),
+]
+
+_LOOKUP = {key: command for command in COMMANDS for key in (command.name, *command.aliases)}
+
+
+def find_command(text: str) -> Optional[TerminalCommand]:
+    return _LOOKUP.get(text.strip().lower())

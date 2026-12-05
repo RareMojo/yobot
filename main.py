@@ -40,10 +40,7 @@ async def main():
 
     if bot:
         try:
-            await bot.start_bot()
-        except KeyboardInterrupt:
-            bot.log.info("KeyboardInterrupt detected. Shutting down the bot...")
-            await bot.shutdown_cleanup()
+            await bot.start_bot()  # cleans up after itself, also on Ctrl+C
         except Exception as e:
             bot.log.error(f"Unexpected error: {str(e)}")
     else:
@@ -52,4 +49,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass  # Ctrl+C: start_bot() has already shut down cleanly

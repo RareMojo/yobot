@@ -2,39 +2,24 @@ import asyncio
 import json
 import logging
 import os
+import traceback
+
 from discord.ext import commands
 from dotenv import load_dotenv
+
 from discord_bot.terminal import terminal_command_loop
+from utils.charts import shutdown_chart_pool
 from utils.db import Database
 
 load_dotenv()
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 
+
 class Bot(commands.Bot):
-    """Main Bot class that handles the bot's initialization and startup.
+    """The bot: config, paths, database, cog loading, and start/shutdown."""
 
-    Attributes:
-        intents (discord.Intents): The bot's intents.
-        logger (Logger): The bot's logger.
-    """
-
-    def __init__(self, intents: "Intents", paths: dict, logger: "Logger"):
-        """
-        Initializes the Bot class.
-        Args:
-          intents (discord.Intents): The bot's intents.
-          paths (dict): A dictionary of paths.
-          logger (Logger): The bot's logger.
-        Side Effects:
-          Sets the bot's logger, paths, config file, avatar file, cogs directory, guild ID, owner ID, chatbot category ID, chatbot threads ID, Discord token, OpenAI API key, OpenAI model, Pinecone API key, Pinecone environment, and Pinecone index.
-          Loads the config file.
-          Sets the bot's display name.
-        Examples:
-          >>> bot = Bot(intents, paths, logger)
-          Bot built.
-          Bot initialized.
-        """
+    def __init__(self, intents, paths: dict, logger):
         self.log = logger
         self.log.debug("Bot built.")
         self.paths = paths
@@ -45,24 +30,20 @@ class Bot(commands.Bot):
         self.data_dir = self.paths["data"]
         self.text_logo = self.paths["assets"] / "texts" / "logo.txt"
         self.discord_token = str(DISCORD_TOKEN)
-        self.guild_bosses = {
-            "Dragon Lord": {"description": "A mighty dragon", "emoji": "🐉"},
-            "Giant Troll": {"description": "A massive troll", "emoji": "👹"},
-        }
-
 
         with open(self.config_file, "r") as f:
             self.config = json.load(f)
 
         self.display_name = self.config.get("bot_name")
         self.db = Database(self.data_dir / "server_stats.db")
+        self._terminal_task = None
 
         super().__init__(command_prefix=self.config.get("prefix"), intents=intents)
         self.log.debug("Bot initialized.")
         self.running = True
 
     async def start_bot(self):
-        """Starts bot."""
+        """Loads the cogs and runs the bot until it is closed (terminal `exit`, Ctrl+C)."""
         self.log.info("Bot starting...")
 
         # bot.start() (unlike bot.run()) does not configure discord.py's logger, so its
@@ -72,70 +53,56 @@ class Bot(commands.Bot):
         for handler in self.log.handlers:
             discord_log.addHandler(handler)
 
-        await self.load_cogs()
-
-        bot_task = asyncio.create_task(
-            self.start(self.discord_token), name="bot")
-
         try:
-            while self.running:
-                await asyncio.sleep(2)
-
-        except Exception as e:
-            self.log.error(f"Bot encountered an error: {str(e)}")
-
+            await self.load_cogs()
+            await self.start(self.discord_token)
         finally:
-            bot_task.cancel()
+            await self.shutdown()
 
-    async def start_terminal_command_loop(self):
-        """Starts the terminal command loop."""
-
-        terminal_task = asyncio.create_task(
-            terminal_command_loop(self), name="terminal")
-
-        try:
-            while self.running:
-                await asyncio.sleep(3)
-
-        except Exception as e:
-            self.log.error(f"Terminal encountered an error: {str(e)}")
-
-        finally:
-            terminal_task.cancel()
+    def start_terminal(self):
+        """Starts the console command loop, once (on_ready fires again after reconnects)."""
+        if self._terminal_task is None:
+            self._terminal_task = asyncio.create_task(terminal_command_loop(self), name="terminal")
 
     async def stop_bot(self):
-        """Stops bot."""
+        """Stops the bot; start_bot() then returns and the process exits."""
         self.log.info("Bot stopping...")
         self.running = False
         await self.close()
 
+    async def shutdown(self):
+        """Releases everything start_bot() started. Safe to call more than once."""
+        self.running = False
+        if self._terminal_task is not None and self._terminal_task is not asyncio.current_task():
+            self._terminal_task.cancel()
+        shutdown_chart_pool()
+        if not self.is_closed():
+            await self.close()
+
     async def load_cogs(self):
-        """Loads all cogs in the cogs directory and its subdirectories."""
+        """Loads every *cog.py under the cogs folder. A broken cog is logged and skipped."""
         self.log.debug("Loading cogs...")
-        total_loaded_extensions = 0
-        cog_name = None
-        try:
-            for dirpath, dirnames, filenames in os.walk(self.cogs_dir):
-                loaded_extensions = []
-                for filename in filenames:
-                    if filename.endswith("cog.py"):
-                        rel_path = os.path.relpath(dirpath, self.cogs_dir)
-                        if rel_path == '.':
-                            cog_name = f"cogs.{filename[:-3]}"
-                        else:
-                            cog_name = f"cogs.{rel_path.replace(os.sep, '.')}.{filename[:-3]}"
-                        if cog_name in self.extensions:
-                            continue
-                        await self.load_extension(cog_name)
-                        loaded_extensions.append(filename[:-3])
-                        total_loaded_extensions += 1
-                if loaded_extensions:
-                    package_name = "Standalone Cogs" if dirpath == self.cogs_dir else os.path.basename(
-                        dirpath)
-                    self.log.debug("Loaded:")
-                    self.log.debug(f"Package Name: {package_name}")
-                    self.log.debug(
-                        f"Extensions: {', '.join(loaded_extensions)}")
-        except Exception as e:
-            raise e
-        self.log.info(f"Loaded total {total_loaded_extensions} cogs.")
+        total_loaded = 0
+        for dirpath, _dirnames, filenames in os.walk(self.cogs_dir):
+            loaded = []
+            for filename in sorted(filenames):
+                if not filename.endswith("cog.py"):
+                    continue
+                rel_path = os.path.relpath(dirpath, self.cogs_dir)
+                package = "cogs" if rel_path == "." else f"cogs.{rel_path.replace(os.sep, '.')}"
+                cog_name = f"{package}.{filename[:-3]}"
+                if cog_name in self.extensions:
+                    continue
+                try:
+                    await self.load_extension(cog_name)
+                except Exception:
+                    self.log.error(f"Failed to load {cog_name}:\n{traceback.format_exc()}")
+                    continue
+                loaded.append(filename[:-3])
+                total_loaded += 1
+            if loaded:
+                package_name = "Standalone Cogs" if dirpath == str(self.cogs_dir) else os.path.basename(dirpath)
+                self.log.debug("Loaded:")
+                self.log.debug(f"Package Name: {package_name}")
+                self.log.debug(f"Extensions: {', '.join(loaded)}")
+        self.log.info(f"Loaded total {total_loaded} cogs.")

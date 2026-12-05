@@ -1,4 +1,3 @@
-import asyncio
 import traceback
 from datetime import timedelta
 
@@ -77,7 +76,7 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     @commands.Cog.listener()
     async def on_ready(self):
         await welcome_to_bot(self.bot)
-        asyncio.create_task(self.bot.start_terminal_command_loop())
+        self.bot.start_terminal()  # no-op after the first ready (reconnects fire on_ready again)
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):

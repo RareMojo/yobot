@@ -143,9 +143,10 @@ class BuildBot(Bot):
         self.__setup_cogs__(self.cogs_dir)
 
         self.log.debug("Building bot...")
-        intents = Intents.all()
+        # Default intents (guilds, messages, reactions, voice states, ...) plus the two
+        # privileged ones the bot uses: message content (prefix commands) and members.
+        # Presence isn't needed, so it doesn't have to be enabled in the portal.
+        intents = Intents.default()
         intents.message_content = True
         intents.members = True
-        intents.reactions = True
-        intents.guilds = True
         return Bot(intents=intents, paths=self.paths, logger=self.log)
