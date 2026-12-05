@@ -1,8 +1,9 @@
 import discord
 import sqlite3
 import asyncio
+import traceback
 from discord.ext import commands, tasks
-from discord import Forbidden, HTTPException
+from discord import Forbidden, HTTPException, NotFound
 from utils.tools import update_with_discord, welcome_to_bot, generate_bar_chart, generate_pie_chart
 from utils.logger import log_debug, log_error, log_info
 from datetime import datetime, timedelta
@@ -40,11 +41,29 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
             conn.commit()
 
     @commands.Cog.listener()
-    async def on_command_error(ctx, error):
+    async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):
+        # Hybrid/slash invocations wrap the real error; unwrap it.
+        error = getattr(error, "original", error)
+
+        if isinstance(error, commands.CommandNotFound):
+            return
         if isinstance(error, commands.CommandOnCooldown):
-            await ctx.send(f"This command is on cooldown. Try again in {round(error.retry_after, 2)} seconds.")
+            await ctx.send(f"This command is on cooldown. Try again in {round(error.retry_after, 2)} seconds.", ephemeral=True, delete_after=10)
+        elif isinstance(error, (commands.MissingPermissions, commands.BotMissingPermissions)):
+            who = "You" if isinstance(error, commands.MissingPermissions) else "I"
+            await ctx.send(f"{who} need the following permission(s): {', '.join(error.missing_permissions)}", ephemeral=True, delete_after=10)
+        elif isinstance(error, (commands.MissingRequiredArgument, commands.BadArgument)):
+            await ctx.send(f"Invalid command usage: {error}", ephemeral=True, delete_after=10)
+        elif isinstance(error, commands.CheckFailure):
+            await ctx.send("You can't use this command here.", ephemeral=True, delete_after=10)
         else:
-            raise error  # re-raise the error so it can be logged
+            command_name = ctx.command.qualified_name if ctx.command else "unknown"
+            tb = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+            log_error(self.bot, f"Unhandled error in command '{command_name}':\n{tb}")
+            try:
+                await ctx.send("Something went wrong running that command. It has been logged.", ephemeral=True, delete_after=10)
+            except discord.HTTPException:
+                pass
 
     @commands.Cog.listener()
     async def on_connect(self):
@@ -158,26 +177,49 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
 
         try:
             to_delete = []
-            async for message in ctx.channel.history(limit=None):
+            # Cap how far back we scan so a huge channel can't stall the command.
+            async for message in ctx.channel.history(limit=max(amount * 20, 1000)):
                 if len(to_delete) >= amount:
                     break
                 if is_bot_message(message) and not is_protected_message(message):
                     to_delete.append(message)
 
-            if len(to_delete) > 0:
-                await ctx.channel.delete_messages(to_delete)
-                await ctx.send(f"Deleted {len(to_delete)} of my own messages.", delete_after=5)
-            else:
+            if not to_delete:
                 await ctx.send("No messages to delete.", delete_after=5)
-        except commands.errors.NotFound:
-            await ctx.send("Some messages were not found.")
-        except commands.errors.Forbidden:
-            await ctx.send("I don't have permission to delete messages in this channel.")
+                return
+
+            # Bulk delete only accepts 2-100 messages under 14 days old; older ones
+            # must be deleted one at a time.
+            cutoff = discord.utils.utcnow() - timedelta(days=14)
+            recent = [m for m in to_delete if m.created_at > cutoff]
+            old = [m for m in to_delete if m.created_at <= cutoff]
+            deleted = 0
+
+            for i in range(0, len(recent), 100):
+                batch = recent[i:i + 100]
+                if len(batch) == 1:
+                    await batch[0].delete()
+                else:
+                    await ctx.channel.delete_messages(batch)
+                deleted += len(batch)
+
+            for message in old:
+                try:
+                    await message.delete()
+                    deleted += 1
+                except NotFound:
+                    pass
+
+            await ctx.send(f"Deleted {deleted} of my own messages.", delete_after=5)
+        except NotFound:
+            await ctx.send("Some messages were already deleted.", delete_after=5)
+        except Forbidden:
+            await ctx.send("I don't have permission to delete messages in this channel.", delete_after=10)
             log_debug(
                 self.bot, "Bot doesn't have permission to delete message in this channel.")
-        except Exception as e:
-            await ctx.send(f"An error occurred with the database:\n{str(e)}\n\nReport this to your server admin if you think this is a bug.")
-            log_error(self.bot, f"Error in prune: {str(e)}")
+        except HTTPException as e:
+            await ctx.send(f"Discord rejected the delete request: {e.text or e}", delete_after=10)
+            log_error(self.bot, f"HTTP error in prune: {e}")
 
     @commands.Cog.listener()
     async def on_command(self, ctx: commands.Context):

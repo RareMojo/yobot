@@ -7,9 +7,48 @@ import re
 import os
 import sys
 import shutil
+import subprocess
 from discord.ext import commands, tasks
 from utils.tools import format_time, generate_progress_bar
 from utils.logger import log_error, log_debug
+
+
+class YTDLPAudio(discord.FFmpegPCMAudio):
+    """Streams audio by piping yt-dlp's download into FFmpeg.
+
+    YouTube rejects direct stream-URL requests from FFmpeg (HTTP 403), so
+    yt-dlp does the downloading and FFmpeg only decodes from its stdout.
+    """
+
+    def __init__(self, url, *, executable, cookie_file=None, log_file=None,
+                 before_options=None, options=None):
+        cmd = [sys.executable, '-m', 'yt_dlp', '-f', 'bestaudio/best', '--no-playlist',
+               '-q', '-o', '-']
+        if cookie_file:
+            cmd += ['--cookies', str(cookie_file)]
+        cmd.append(url)
+        # yt-dlp and FFmpeg diagnostics go to a log file instead of being discarded.
+        self._log = open(log_file, 'ab') if log_file else subprocess.DEVNULL
+        if log_file:
+            self._log.write(f'\n=== {time.strftime("%Y-%m-%d %H:%M:%S")} {url}\n'.encode())
+            self._log.flush()
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+        self._ytdlp = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=self._log, creationflags=flags)
+        try:
+            super().__init__(self._ytdlp.stdout, pipe=True, executable=executable,
+                             stderr=self._log if log_file else None,
+                             before_options=before_options, options=options)
+        except Exception:
+            self._ytdlp.kill()
+            raise
+
+    def cleanup(self):
+        super().cleanup()
+        if self._ytdlp.poll() is None:
+            self._ytdlp.kill()
+        if self._log is not subprocess.DEVNULL:
+            self._log.close()
 
 
 class MusicPlayer:
@@ -215,8 +254,14 @@ class MusicPlayer:
                     await self.create_player_embed(channel, info['webpage_url'], info['title'], playback_speed, thumbnail_url, requester)
 
                     ffmpeg_options = self._get_ffmpeg_options(playback_speed)
-                    source = discord.FFmpegPCMAudio(
-                        media_url, executable=self.ffmpeg_path, **ffmpeg_options)
+                    cookie_file = self.cookie_file if self.cookie_file.is_file() else None
+                    log_debug(self.bot, f"Streaming {info['webpage_url']} | python: {sys.executable} | "
+                                        f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
+                    source = YTDLPAudio(
+                        info['webpage_url'], executable=self.ffmpeg_path,
+                        cookie_file=cookie_file,
+                        log_file=self.bot.data_dir / 'logs' / 'stream.log',
+                        **ffmpeg_options)
 
                     voice_client.play(discord.PCMVolumeTransformer(
                         source, volume=volume), after=self._after_play)
@@ -271,11 +316,11 @@ class MusicPlayer:
         preload_time = 1  # seconds
         if playback_speed != 1.0:
             return {
-                'before_options': f'-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -ss {preload_time}',
+                'before_options': f'-ss {preload_time}',
                 'options': f'-vn -filter:a "asetrate=48000*{playback_speed},aresample=48000"'
             }
         return {
-            'before_options': f'-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -ss {preload_time}',
+            'before_options': f'-ss {preload_time}',
             'options': '-vn',
         }
 

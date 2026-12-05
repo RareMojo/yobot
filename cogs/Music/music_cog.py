@@ -296,8 +296,9 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
             if volume is None:
                 embed = create_embed(
-                    "Current Volume", f"The current volume is: {self.media_volume}\nUse /volume <0-100> to set the volume.", discord.Color.blue(), self.thumbnail)
+                    "Current Volume", f"The current volume is: {round(self.media_volume * 100)}\nUse /volume <0-100> to set the volume.", discord.Color.blue(), self.thumbnail)
                 await ctx.send(embed=embed)
+                return
             elif volume < 0 or volume > 100:
                 embed = create_embed(
                     "Invalid Volume", "Volume must be between 0 and 100.", discord.Color.red(), self.thumbnail)
@@ -308,9 +309,10 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 self.bot.voice_clients, guild=ctx.guild)
 
             if voice_client and voice_client.is_playing():
-                voice_client.source.volume = volume
-                self.media_volume = volume
-                update_config(self.bot.config_file, {"music_volume": volume})
+                # PCMVolumeTransformer takes a multiplier (1.0 = 100%), not a percentage.
+                voice_client.source.volume = volume / 100
+                self.media_volume = volume / 100
+                update_config(self.bot.config_file, {"media_volume": volume})
                 embed = create_embed(
                     "Volume Set", f"Volume set to {volume}", discord.Color.green(), self.thumbnail)
                 await ctx.send(embed=embed)

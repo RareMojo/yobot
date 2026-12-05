@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -61,6 +62,14 @@ class Bot(commands.Bot):
     async def start_bot(self):
         """Starts bot."""
         self.log.info("Bot starting...")
+
+        # bot.start() (unlike bot.run()) does not configure discord.py's logger, so its
+        # internal errors (voice connections, audio player thread) would otherwise be lost.
+        discord_log = logging.getLogger("discord")
+        discord_log.setLevel(logging.INFO)
+        for handler in self.log.handlers:
+            discord_log.addHandler(handler)
+
         await self.load_cogs()
 
         bot_task = asyncio.create_task(

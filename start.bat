@@ -10,8 +10,25 @@ if not exist .env (
   ) > .env
 )
 
-REM Create a virtual environment
-python -m venv venv
+REM Python version for the bot. Pinned to 3.14 because davey 0.1.x (needed for
+REM working voice with discord.py 2.7.1) has no Python 3.15 build. See requirements.txt.
+set PY_VERSION=3.14
+
+py -V:%PY_VERSION% --version >nul 2>&1
+if errorlevel 1 (
+  echo Python %PY_VERSION% is not installed. Install it with:  py install %PY_VERSION%
+  pause
+  exit /b 1
+)
+
+REM Create the virtual environment, or rebuild it if it uses a different Python version
+if exist venv\pyvenv.cfg (
+  findstr /r /c:"^version *= *%PY_VERSION%\." venv\pyvenv.cfg >nul || (
+    echo Existing venv uses a different Python version. Rebuilding it with Python %PY_VERSION%...
+    rmdir /s /q venv
+  )
+)
+if not exist venv\pyvenv.cfg py -V:%PY_VERSION% -m venv venv
 
 REM Activate the virtual environment
 call venv\Scripts\activate
