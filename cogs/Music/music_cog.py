@@ -245,8 +245,9 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 await ctx.send(f"Error skipping song.\n\nReport this to your server admin if you think this is a bug.")
                 log_error(self.bot, f"Error skipping song: {str(e)}")
 
+            # stop() fires the after-play callback, which plays the next queued
+            # song or cleans up if the queue is empty.
             voice_client.stop()
-            await music_player.stop_playing()
             await ctx.send("Skipping song.", delete_after=12)
 
         else:
@@ -326,185 +327,116 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
             await ctx.send(f"Error setting the volume:\n\nReport this to your server admin if you think this is a bug.")
             log_error(self.bot, f"Error setting the volume: {str(e)}")
 
-    @commands.Cog.listener()
-    async def on_reaction_add(self, reaction, user):
-
-        if user.bot:
-            return
-
-        message = reaction.message
-        guild = message.guild
-
-        music_player = await self.music_manager.get_player(guild)
-
-        if reaction.emoji == '▶️':
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=message.guild)
-            if voice_client and not voice_client.is_playing():
-                voice_client.resume()
-
-        elif reaction.emoji == '⏸️':
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=message.guild)
-            if voice_client and voice_client.is_playing():
-                voice_client.pause()
-
-        elif reaction.emoji == '⏹️':
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=message.guild)
-            if voice_client and voice_client.is_playing():
-                try:
-                    await message.channel.send("Audio stopped and queue cleared.", delete_after=12)
-                    voice_client.stop()
-                    music_player.queue.clear()
-                    await music_player.stop_playing()
-                except Exception as e:
-                    await message.channel.send(f"Error stopping audio.\n\nReport this to your server admin if you think this is a bug.")
-                    log_error(self.bot, f"Error stopping audio: {str(e)}")
-
-        # for jonston
-        elif reaction.emoji == '⏮️':
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=message.guild)
-            if user.voice is None:
-                await message.channel.send("You need to be in a voice channel to use this command!", delete_after=12)
-                return
-            try:
-                if music_player.current_media_url:
-                    await music_player.add_to_queue(guild, music_player.current_media_url, music_player.current_playback_speed)
-                    await message.channel.send("Previous song will be played again.", delete_after=12)
-                else:
-                    await message.channel.send("No previous song to play.", delete_after=12)
-            except Exception as e:
-                await message.channel.send(f"Error playing previous song.\n\nReport this to your server admin if you think this is a bug.")
-                log_error(self.bot, f"Error playing previous song: {str(e)}")
-
-        elif reaction.emoji == '⏭️':
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=message.guild)
-
-            if user.voice is None:
-                await message.channel.send("You need to be in a voice channel to use this command!", delete_after=12)
-                return
-            try:
-                with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                    conn.execute('PRAGMA foreign_keys = ON;')
-                    cursor = conn.cursor()
-                    media_url = music_player.current_media_url
-                    genre = "Unknown"
-                    if music_player.current_video_info.get('genre'):
-                        genre = genre[0]
-
-                    cursor.execute('''
-                        INSERT INTO music_actions (
-                            guild_id,
-                            user_id,
-                            user_name,
-                            media_title,
-                            media_url,
-                            genre,
-                            playback_speed,
-                            duration,
-                            action
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'skip')
-                    ''', (
-                        message.guild.id,
-                        user.id,
-                        user.display_name,
-                        music_player.current_video_info['title'],
-                        media_url,
-                        genre,
-                        music_player.current_playback_speed,
-                        music_player.current_video_info['duration']
-                    ))
-
-                    conn.commit()
-
-            except sqlite3.Error as e:
-                conn.rollback()
-                await message.channel.send(f"Error while recording skip.")
-                log_error(self.bot, f"Error recording skip: {str(e)}")
-            except Exception as e:
-                await message.channel.send(f"Error skipping song.\n\nReport this to your server admin if you think this is a bug.")
-                log_error(self.bot, f"Error skipping song: {str(e)}")
-
-            voice_client.stop()
-            await message.channel.send("Skipping song.", delete_after=12)
-
-        elif reaction.emoji == '❤️':
-            try:
-                with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                    conn.execute('PRAGMA foreign_keys = ON;')
-                    cursor = conn.cursor()
-                    media_url = music_player.current_media_url
-                    genre = "Unknown"
-                    if music_player.current_video_info.get('genre'):
-                        genre = genre[0]
-
-                    cursor.execute('''
-                        INSERT INTO music_actions (
-                            guild_id,
-                            user_id,
-                            user_name,
-                            media_title,
-                            media_url,
-                            genre,
-                            playback_speed,
-                            duration,
-                            action
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'like')
-                    ''', (
-                        message.guild.id,
-                        user.id,
-                        user.display_name,
-                        music_player.current_video_info['title'],
-                        media_url,
-                        genre,
-                        music_player.current_playback_speed,
-                        music_player.current_video_info['duration']
-                    ))
-
-                    conn.commit()
-                    await message.channel.send(f"❤️ **{user.display_name}** liked the song.", delete_after=12)
-            except sqlite3.Error as e:
-                conn.rollback()
-                await message.channel.send(f"Error while recording like:\n `{str(e)}`")
-                log_error(self.bot, f"Error recording like: {str(e)}")
+    PLAYER_CONTROLS = ('⏮️', '▶️', '⏸️', '⏹️', '⏭️', '❤️')
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
-        # fallback for cached messages
-        if payload.user_id == self.bot.user.id:
+        """Handles the music player's reaction buttons.
+
+        Uses the raw event so it works whether or not the message is cached, and
+        only reacts to the current player message of a guild that has a player.
+        """
+        if payload.guild_id is None or payload.user_id == self.bot.user.id:
             return
 
-        guild = self.bot.get_guild(payload.guild_id)
-        if not guild:
+        emoji = str(payload.emoji)
+        if emoji not in self.PLAYER_CONTROLS:
             return
 
-        music_player = await self.music_manager.get_player(guild)
+        # Look up without creating: reactions elsewhere must not spawn players.
+        music_player = self.music_manager.players.get(payload.guild_id)
+        if music_player is None or music_player.player_message is None:
+            return
+        if payload.message_id != music_player.player_message.id:
+            return
 
-        channel = guild.get_channel(payload.channel_id)
-        if not channel:
+        member = payload.member
+        if member is None or member.bot:
             return
 
         try:
-            message = await channel.fetch_message(payload.message_id)
-        except discord.NotFound:
-            return
-        except discord.Forbidden:
-            return
-        except discord.HTTPException:
-            return
+            await self._handle_player_control(emoji, music_player.player_message, member, music_player)
+        except Exception as e:
+            log_error(self.bot, f"Error handling player reaction {emoji}: {e}")
 
-        user = guild.get_member(payload.user_id)
-        if not user:
-            return
+    def _record_music_action(self, guild, user, music_player, action):
+        """Stores a like/skip for the current song in the stats database."""
+        info = music_player.current_video_info or {}
+        with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
+            conn.execute('PRAGMA foreign_keys = ON;')
+            conn.execute('''
+                INSERT INTO music_actions (
+                    guild_id, user_id, user_name, media_title, media_url,
+                    genre, playback_speed, duration, action
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                guild.id,
+                user.id,
+                user.display_name,
+                info.get('title'),
+                music_player.current_media_url,
+                info.get('genre') or 'Unknown',
+                getattr(music_player, 'current_playback_speed', 1.0),
+                info.get('duration'),
+                action,
+            ))
+            conn.commit()
 
-        reaction = discord.Reaction(
-            message=message, emoji=payload.emoji, data=payload)
+    async def _handle_player_control(self, emoji, message, user, music_player):
+        guild = message.guild
+        channel = message.channel
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=guild)
 
-        # resend the reaction event to the on_reaction_add listener
-        await self.on_reaction_add(reaction, user)
+        if emoji == '▶️':
+            if voice_client and voice_client.is_paused():
+                voice_client.resume()
+
+        elif emoji == '⏸️':
+            if voice_client and voice_client.is_playing():
+                voice_client.pause()
+
+        elif emoji == '⏹️':
+            if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
+                music_player.queue.clear()
+                voice_client.stop()
+                await music_player.stop_playing()
+                await channel.send("Audio stopped and queue cleared.", delete_after=12)
+
+        # for jonston
+        elif emoji == '⏮️':
+            if user.voice is None:
+                await channel.send("You need to be in a voice channel to use this command!", delete_after=12)
+                return
+            if music_player.current_media_url:
+                music_player.queue.insert(0, (music_player.current_media_url,
+                                              getattr(music_player, 'current_playback_speed', 1.0),
+                                              user, channel))
+                await channel.send("Previous song will be played again.", delete_after=12)
+            else:
+                await channel.send("No previous song to play.", delete_after=12)
+
+        elif emoji == '⏭️':
+            if user.voice is None:
+                await channel.send("You need to be in a voice channel to use this command!", delete_after=12)
+                return
+            if not voice_client or not (voice_client.is_playing() or voice_client.is_paused()):
+                return
+            try:
+                self._record_music_action(guild, user, music_player, 'skip')
+            except sqlite3.Error as e:
+                log_error(self.bot, f"Error recording skip: {e}")
+            voice_client.stop()
+            await channel.send("Skipping song.", delete_after=12)
+
+        elif emoji == '❤️':
+            if not music_player.current_video_info:
+                return
+            try:
+                self._record_music_action(guild, user, music_player, 'like')
+                await channel.send(f"❤️ **{user.display_name}** liked the song.", delete_after=12)
+            except sqlite3.Error as e:
+                await channel.send("Error while recording like.", delete_after=12)
+                log_error(self.bot, f"Error recording like: {e}")
 
     async def _play_recent_song(self, ctx, user: discord.User = None):
         """Handles playing the most recent song requested by the user or another user."""
@@ -542,7 +474,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
                 await ctx.send(f"{self.request_icon} **Song Requested**\nAdded {user.mention}'s most recent song to the queue:\n{media_title} (at speed {playback_speed}x)")
 
                 if music_player.is_playing:
-                    music_player.queue.append((media_url, playback_speed))
+                    music_player.queue.append((media_url, playback_speed, ctx.author, ctx.channel))
                 else:
                     music_player.is_playing = True
                     await music_player.play_youtube_audio(ctx.channel, voice_client, media_url, self.media_volume, playback_speed, user)

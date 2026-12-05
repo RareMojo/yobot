@@ -299,17 +299,18 @@ class MusicPlayer:
         self.manager.cleanup_player(self.guild.id)
 
     async def delete_player_embed(self):
-        if self.player_message:
-            try:
-                await self.player_message.delete()
-                self.player_message = None
-
-            except Exception as e:
-                if isinstance(e, (discord.NotFound, discord.HTTPException)):
-                    log_error(
-                        self.bot, f"Failed to delete player message: {str(e)}")
-                else:
-                    pass
+        # Stopping playback triggers cleanup both from the caller and from the
+        # after-play callback, so claim the message before awaiting to make a
+        # second concurrent call a no-op.
+        message, self.player_message = self.player_message, None
+        if message is None:
+            return
+        try:
+            await message.delete()
+        except discord.NotFound:
+            pass  # already deleted
+        except discord.HTTPException as e:
+            log_error(self.bot, f"Failed to delete player message: {str(e)}")
 
     def _get_ffmpeg_options(self, playback_speed):
         """Returns the appropriate FFmpeg options depending on the playback speed."""
