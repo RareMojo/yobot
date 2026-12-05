@@ -108,7 +108,7 @@ class TerminalCommands:
 
         elif user_command in ["wipebot", "wipeconfig", "wipe", "wb"]:
             self.bot.log.debug("Wiping bot config...")
-            wipe_config(self.bot)
+            await wipe_config(self.bot)
 
         elif user_command in ["alias", "aliases", "a"]:
             self.bot.log.debug("Showing aliases...")
@@ -116,7 +116,7 @@ class TerminalCommands:
 
         elif user_command in ["debug", "d"]:
             self.bot.log.debug("Toggling debug mode...")
-            toggle_debug_mode(self.bot)
+            await toggle_debug_mode(self.bot)
 
         else:
             self.bot.log.info(f"{user_command} is not a recognized command.")

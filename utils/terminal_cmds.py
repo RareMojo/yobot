@@ -7,7 +7,7 @@ from utils.tools import get_boolean_input, update_config
 
 
 # Terminal Commands Functions
-def toggle_debug_mode(bot: commands.Bot) -> None:
+async def toggle_debug_mode(bot: commands.Bot) -> None:
     """
     Toggles debug mode.
     Args:
@@ -17,7 +17,7 @@ def toggle_debug_mode(bot: commands.Bot) -> None:
     Side Effects:
       Updates the config file.
     Examples:
-      >>> toggle_debug_mode(bot)
+      >>> await toggle_debug_mode(bot)
     """
     config_file = bot.config_file
 
@@ -53,7 +53,7 @@ def toggle_debug_mode(bot: commands.Bot) -> None:
             bot.log.info("Restarting to apply changes...")
 
         input("Press ENTER to EXIT.")
-        bot.stop_bot()
+        await bot.stop_bot()
 
     except FileNotFoundError:
         bot.log.warning(f"Config file {bot.config} not found.")
@@ -65,7 +65,7 @@ def toggle_debug_mode(bot: commands.Bot) -> None:
         bot.log.debug("Debug mode toggled successfully.")
 
 
-def wipe_config(bot: commands.Bot) -> None:
+async def wipe_config(bot: commands.Bot) -> None:
     """
     Wipes the config file and shuts down the bot.
     Args:
@@ -75,7 +75,7 @@ def wipe_config(bot: commands.Bot) -> None:
     Side Effects:
       Wipes the config file and shuts down the bot.
     Examples:
-      >>> wipe_config(bot)
+      >>> await wipe_config(bot)
     """
     try:
         bot.log.warning("This will wipe the config file and shut down Bot.")
@@ -93,7 +93,7 @@ def wipe_config(bot: commands.Bot) -> None:
 
                 bot.log.info("Config file wiped.")
                 bot.log.warning("Bot will now shut down.")
-                exit_bot_terminal(bot)
+                await exit_bot_terminal(bot)
 
             else:
                 bot.log.info("Config file not wiped.")
@@ -157,9 +157,9 @@ async def set_bot_name(bot: commands.Bot) -> None:
                     )
                 )
 
-                with open(bot.config_file, "w") as f:
-                    config.set("bot_name", new_name)
-                    config.write(f)
+                update_config(bot.config_file, {"bot_name": new_name})
+                bot.config["bot_name"] = new_name
+                bot.display_name = new_name
 
             except Exception as e:
                 bot.log.error("Error: {}".format(e))
