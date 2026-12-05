@@ -1,18 +1,23 @@
-import discord
-import sqlite3
-import yt_dlp
 import asyncio
-import time
-import re
-import os
-import sys
-import shutil
-import subprocess
+import inspect
 import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
 import tempfile
-from discord.ext import commands, tasks
-from utils.tools import format_time, generate_progress_bar
-from utils.logger import log_error, log_debug
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+import discord
+import yt_dlp
+
+from utils.config import update_config
+from utils.discord_helpers import format_time, generate_progress_bar
+from utils.logger import log_debug, log_error
 
 
 class YTDLPAudio(discord.FFmpegPCMAudio):
@@ -109,142 +114,200 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
             self._log.close()
 
 
+@dataclass
+class QueueItem:
+    """A queued song request: a search term or URL, played at `speed`."""
+    query: str
+    speed: float
+    requester: Any
+    channel: Any
+
+    @property
+    def is_url(self) -> bool:
+        return self.query.startswith('http')
+
+
 class MusicPlayer:
+    """One guild's music player, and the control API that commands, reaction
+    buttons and (later) the web UI all go through.
+
+    Controls: play, pause, resume, skip, stop, replay_current, like, set_volume,
+    change_speed, clear_queue. State: queue_snapshot, now_playing.
+    State changes are announced to listeners (see add_listener).
+    """
     # Speeds the turtle/rabbit buttons step through: slow, normal, fast.
     SPEEDS = (0.75, 1.0, 1.25)
     REACTIONS = ('⏮️', '▶️', '⏸️', '⏹️', '⏭️', '🐢', '🐇', '❤️')
     START_OFFSET = 1  # seconds skipped at the start of every song
+    MAX_QUEUE = 100
+    DEFAULT_THUMBNAIL = 'https://i.imgur.com/tSuXN8P.png'
+    PLAYER_ICON = ':notes: '
+    URL_REGEX = re.compile(r'^(https?://)?(www\.)?(youtube\.com|youtu\.?be)/.+$')
 
-    def __init__(self, bot, guild, manager):
+    def __init__(self, bot, guild, stats):
         self.bot = bot
         self.guild = guild
-        self.manager = manager
-        self.queue = []
-        self.current_video_info = None
-        self.player_message = None
-        self.is_playing = False
-        self.current_media_url = None
-        self.max_media_duration = self.bot.config['max_media_duration']
-        self.player_icon = ':notes: '
-        self.ffmpeg_path = shutil.which('ffmpeg') or 'ffmpeg'
-        self.cookie_file = self.bot.configs_dir / 'cookies.txt'
-        self.disconnect_timer = None
-        self.inactivity_duration = self.bot.config['inactivity_duration']
+        self.stats = stats
+        self.queue: list[QueueItem] = []
+        self.is_playing = False          # a song is playing, paused or starting up
+        self.current_item: Optional[QueueItem] = None
+        self.current_video_info: Optional[dict] = None
+        self.current_media_url: Optional[str] = None
         self.current_playback_speed = 1.0
-        self.current_source = None       # YTDLPAudio of the current song
-        self.current_stream_info = None  # sanitized yt-dlp info, to restart the stream
+        self.current_source: Optional[YTDLPAudio] = None
+        self.current_stream_info: Optional[dict] = None  # sanitized yt-dlp info, to restart the stream
+        self.player_message = None
+        self.disconnect_timer = None
+        self.max_media_duration = bot.config['max_media_duration']
+        self.inactivity_duration = bot.config['inactivity_duration']
+        self.ffmpeg_path = shutil.which('ffmpeg') or 'ffmpeg'
+        self.cookie_file = bot.configs_dir / 'cookies.txt'
         self._speed_lock = asyncio.Lock()
+        # Bumped whenever playback is started or stopped on purpose, so a late
+        # after-play callback from an older song can't act on the new state.
+        self._generation = 0
+        self._listeners: list[Callable] = []
 
-    def _player_title(self, playback_speed):
-        if playback_speed > 1.0:
-            return f"{self.player_icon} Fast Playing"
-        if playback_speed < 1.0:
-            return f"{self.player_icon} Slow Playing"
-        return f"{self.player_icon} Now Playing"
+    # ------------------------------------------------------------------ events
+    def add_listener(self, callback: Callable) -> None:
+        """Registers callback(event, player, data). It may be sync or async.
 
-    async def create_player_embed(self, channel, url, title, playback_speed=1.0, thumbnail='https://i.imgur.com/tSuXN8P.png', requester=None):
-        """Creates or updates the player embed."""
-        player_title = self._player_title(playback_speed)
-        embed = discord.Embed(
-            title=player_title,
-            description=f"[{title}]({url})",
-            color=discord.Color.blurple()
-        )
-        if thumbnail:
-            embed.set_thumbnail(url=thumbnail)
-        else:
-            embed.set_thumbnail(url="https://i.imgur.com/tSuXN8P.png")
-
-        if len(self.queue) > 0:
-            next_url, _, _, _ = self.queue[0]  # There was an issue here for unpacking values, must have not updated the code properly
-            next_song_field = f"[Next Song]({next_url})"
-            embed.add_field(
-                name="Up Next", value=next_song_field, inline=False)
-
-        embed.add_field(name="Progress",
-                        value="[00:00] ▰▰▰▱▱▱▱▱▱▱ 00:00", inline=False)
-        embed.set_footer(
-            text=f"Requested by {requester.display_name}" if requester else "Requested by someone")
-
-        if self.player_message:
-            try:
-                await self.player_message.edit(embed=embed)
-            except discord.NotFound:
-                self.player_message = await channel.send(embed=embed)
-        else:
-            self.player_message = await channel.send(embed=embed)
-
-        for reaction in self.REACTIONS:
-            try:
-                await self.player_message.add_reaction(reaction)
-            except discord.Forbidden:
-                log_error(
-                    self.bot, f"Missing permissions to add reactions in {channel.name}")
-                break
-
-        await self.cancel_disconnect_timer()
-
-    async def update_progress_bar(self, voice_client, video_info, playback_speed=1.0, requester=None, thumbnail=None):
-        """Keeps the player embed's progress bar current while the song plays.
-
-        The position comes from the audio source (frames actually played), so
-        pauses and live speed changes are reflected exactly. Times are song time.
+        Events: track_start, track_end, pause, resume, stop, queue_change,
+        volume, speed.
         """
-        duration = video_info.get('duration') or 0
-        title, url = video_info['title'], video_info['webpage_url']
-        last_state = None
-        last_edit = 0.0
-        # Stop when playback ends or another song has taken over the player.
-        while (voice_client.is_playing() or voice_client.is_paused()) \
-                and self.current_video_info is video_info:
-            source = self.current_source
-            position = source.position if source is not None else 0.0
-            speed = self.current_playback_speed
-            state = (voice_client.is_paused(), speed)
-            now = time.monotonic()
+        self._listeners.append(callback)
 
-            # Poll every second, but edit the message only every ~5 s while playing,
-            # or right away on pause/resume or a speed change (Discord rate limits).
-            if state == last_state and (state[0] or now - last_edit < 5):
-                await asyncio.sleep(1)
-                continue
-            last_state, last_edit = state, now
+    def remove_listener(self, callback: Callable) -> None:
+        if callback in self._listeners:
+            self._listeners.remove(callback)
 
-            progress_percentage = min(position / duration, 1.0) if duration else 0.0
-            progress_bar = generate_progress_bar(progress_percentage)
+    def _emit(self, event: str, **data) -> None:
+        for callback in list(self._listeners):
+            try:
+                result = callback(event, self, data)
+                if inspect.isawaitable(result):
+                    asyncio.ensure_future(result)
+            except Exception as e:
+                log_error(self.bot, f"Music listener failed on {event}: {e}")
 
-            embed = discord.Embed(
-                title=self._player_title(speed),
-                description=f"[{title}]({url})",
-                color=discord.Color.blurple()
-            )
-            embed.set_thumbnail(url=thumbnail or "https://i.imgur.com/tSuXN8P.png")
-            embed.set_footer(
-                text=f"Requested by {requester.display_name}" if requester else "Requested by someone")
+    # ------------------------------------------------------------------- state
+    @property
+    def voice_client(self):
+        return discord.utils.get(self.bot.voice_clients, guild=self.guild)
 
-            if self.queue:
-                next_url = self.queue[0][0]
-                next_song_field = f"[Next Song]({next_url})" if next_url.startswith('http') else f"[{next_url}]"
-                embed.add_field(name="Up Next", value=next_song_field, inline=False)
+    def _audio_active(self) -> bool:
+        vc = self.voice_client
+        return bool(vc and (vc.is_playing() or vc.is_paused()))
 
-            embed.add_field(
-                name="Progress",
-                value=f"[{format_time(position)}] {progress_bar} {format_time(duration)}",
-                inline=False
-            )
+    @property
+    def volume(self) -> float:
+        """Current volume as a PCMVolumeTransformer multiplier (config stores 0-100)."""
+        return self.bot.config.get('media_volume', 10) / 100
 
-            if self.player_message:
-                try:
-                    await self.player_message.edit(embed=embed)
-                except discord.NotFound:
-                    self.player_message = None
-                    break
-                except discord.HTTPException as e:
-                    log_debug(self.bot, f"Progress bar update failed: {e}")
+    def queue_snapshot(self) -> list[QueueItem]:
+        return list(self.queue)
 
-            await asyncio.sleep(1)
+    def now_playing(self) -> Optional[dict]:
+        """The current song's details, or None when nothing is playing."""
+        info = self.current_video_info
+        if info is None:
+            return None
+        vc = self.voice_client
+        return {
+            'title': info.get('title'),
+            'url': info.get('webpage_url'),
+            'duration': info.get('duration'),
+            'thumbnail': info.get('thumbnail'),
+            'position': self.current_source.position if self.current_source else 0.0,
+            'speed': self.current_playback_speed,
+            'paused': bool(vc and vc.is_paused()),
+            'requester': self.current_item.requester if self.current_item else None,
+        }
 
-    async def change_speed(self, voice_client, step):
+    # ---------------------------------------------------------------- controls
+    async def play(self, item: QueueItem, voice_client) -> str:
+        """Plays `item` now, or queues it if something is playing.
+
+        Returns 'started', 'queued' or 'full'.
+        """
+        if len(self.queue) >= self.MAX_QUEUE:
+            return 'full'
+        if self.is_playing:
+            self.queue.append(item)
+            self._emit('queue_change')
+            return 'queued'
+        await self._start(item, voice_client)
+        return 'started'
+
+    def pause(self) -> bool:
+        vc = self.voice_client
+        if vc and vc.is_playing():
+            vc.pause()
+            self._emit('pause')
+            return True
+        return False
+
+    def resume(self) -> bool:
+        vc = self.voice_client
+        if vc and vc.is_paused():
+            vc.resume()
+            self._emit('resume')
+            return True
+        return False
+
+    async def skip(self, user) -> bool:
+        """Records a skip and moves on to the next song. False if nothing is playing."""
+        vc = self.voice_client
+        if not vc or not (vc.is_playing() or vc.is_paused()):
+            return False
+        await self._record(user, 'skip')
+        # stop() fires the after-play callback, which plays the next queued song
+        # or finishes up when the queue is empty, so don't finish here as well.
+        vc.stop()
+        return True
+
+    async def stop(self) -> bool:
+        """Stops playback and clears the queue. False if nothing was playing."""
+        was_active = self.is_playing or self._audio_active()
+        self.queue.clear()
+        self._generation += 1  # the stopped song's after-play callback must not start anything
+        vc = self.voice_client
+        if vc and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+        await self._finish()
+        return was_active
+
+    def clear_queue(self) -> None:
+        self.queue.clear()
+        self._emit('queue_change')
+
+    def replay_current(self, user, channel=None) -> bool:
+        """Queues the current song again, at the front. False if nothing is playing."""
+        if not self.current_media_url:
+            return False
+        if channel is None:
+            channel = self.player_message.channel if self.player_message else self.current_item.channel
+        self.queue.insert(0, QueueItem(self.current_media_url, self.current_playback_speed, user, channel))
+        self._emit('queue_change')
+        return True
+
+    async def like(self, user) -> bool:
+        """Records a like of the current song. False if nothing is playing."""
+        if not self.current_video_info:
+            return False
+        await self._record(user, 'like', raise_errors=True)
+        return True
+
+    def set_volume(self, percent: int) -> None:
+        """Sets the volume (0-100) now and for every later song, and saves it."""
+        self.bot.config['media_volume'] = percent
+        update_config(self.bot.config_file, {'media_volume': percent})
+        vc = self.voice_client
+        if vc and isinstance(vc.source, discord.PCMVolumeTransformer):
+            vc.source.volume = percent / 100
+        self._emit('volume', percent=percent)
+
+    async def change_speed(self, step: int) -> Optional[float]:
         """Moves the current song one speed step (-1 slower, +1 faster) while it plays.
 
         A new stream is started at the current position with the new speed, caught
@@ -254,9 +317,10 @@ class MusicPlayer:
         if self._speed_lock.locked():
             return None  # a change is already in progress; ignore button spam
         async with self._speed_lock:
+            voice_client = self.voice_client
             old = self.current_source
             info = self.current_video_info
-            wrapper = voice_client.source
+            wrapper = voice_client.source if voice_client else None
             if old is None or info is None or not isinstance(wrapper, discord.PCMVolumeTransformer) \
                     or not (voice_client.is_playing() or voice_client.is_paused()):
                 return None
@@ -287,6 +351,7 @@ class MusicPlayer:
                 voice_client.pause()
             self.current_source = new
             self.current_playback_speed = new_speed
+            self._emit('speed', speed=new_speed)
 
             # The player thread may still be finishing a read() on the old stream;
             # killing it now would end that read empty and stop playback.
@@ -296,50 +361,35 @@ class MusicPlayer:
             asyncio.create_task(cleanup_later())
             return new_speed
 
-    @staticmethod
-    def _catch_up(new, old, timeout=15):
-        """Blocking: reads ahead in `new` until it reaches `old`'s position, then primes it.
-
-        Run in a worker thread. The old stream keeps playing while the new one
-        starts, so the new one has to skip what was played meanwhile.
-        """
-        new.prime()  # wait out yt-dlp/FFmpeg startup first; the old stream plays on meanwhile
-        deadline = time.monotonic() + timeout
-        while new.position < old.position and time.monotonic() < deadline:
-            if not new.read():
-                raise RuntimeError("Stream ended while changing speed")
-        new.prime()  # have the next frame ready for the swap
-
-    @property
-    def volume(self):
-        """Current volume as a PCMVolumeTransformer multiplier (config stores 0-100)."""
-        return self.bot.config.get('media_volume', 10) / 100
-
-    async def play_youtube_audio(self, channel, voice_client, media_url=None, playback_speed=1.0, volume=None, requester=None):
-        """Plays YouTube audio and updates the player UI.
-
-        If the song can't be played, the player state is reset and the next queued
-        song (if any) is tried, so a failed request never leaves the player stuck.
-        """
-        if not await self._start_song(channel, voice_client, media_url, playback_speed, volume, requester):
-            self.is_playing = False
-            self.current_video_info = None
-            self.current_media_url = None
-            if voice_client.is_connected() and not (voice_client.is_playing() or voice_client.is_paused()):
-                await self._play_next_in_queue()
-
-    async def _start_song(self, channel, voice_client, media_url, playback_speed, volume, requester):
-        """Looks up and starts one song. Returns True if playback started."""
+    # ---------------------------------------------------------------- playback
+    async def _start(self, item: QueueItem, voice_client) -> None:
+        """Starts `item`. If it can't be played, moves on to the next queued song."""
+        self.is_playing = True
+        self._generation += 1
+        generation = self._generation
         await self.cancel_disconnect_timer()
+        started = await self._start_song(item, voice_client, generation)
+        if started is None or generation != self._generation:
+            # Stopped while starting. Unless a newer song has taken over the
+            # player, remove the player message this start may have sent.
+            if not self.is_playing:
+                await self.delete_player_embed()
+            return
+        if not started:
+            self._reset_current()
+            self.is_playing = False
+            if voice_client.is_connected() and not (voice_client.is_playing() or voice_client.is_paused()):
+                await self._play_next()
 
-        url_regex = re.compile(
-            r'^(https?://)?(www\.)?(youtube\.com|youtu\.?be)/.+$')
-        media_url = media_url.replace('music.', '') if media_url else None
-        search_query = media_url if media_url and url_regex.match(
-            media_url) else f'ytsearch1:{media_url}'
+    async def _start_song(self, item: QueueItem, voice_client, generation: int) -> Optional[bool]:
+        """Looks up and starts one song.
 
-        self.current_playback_speed = playback_speed
-
+        Returns True if playback started, False if the song can't be played, and
+        None if playback was stopped while the song was starting.
+        """
+        query = item.query.replace('music.', '')
+        search_query = query if self.URL_REGEX.match(query) else f'ytsearch1:{query}'
+        channel = item.channel
         ydl_opts = {
             'format': 'bestaudio/best',
             'noplaylist': True,
@@ -356,110 +406,243 @@ class MusicPlayer:
                 info = await asyncio.to_thread(ydl.extract_info, search_query, download=False)
                 if 'entries' in info:
                     if not info['entries']:
-                        await channel.send(f"No results found for: {media_url}", delete_after=12)
+                        await channel.send(f"No results found for: {query}", delete_after=12)
                         return False
                     info = info['entries'][0]
                 stream_info = ydl.sanitize_info(info)
+            if generation != self._generation:
+                return None
 
             if (info.get('duration') or 0) > self.max_media_duration:
                 await channel.send(
                     f"Sorry, I can't play songs longer than {format_time(self.max_media_duration)}.",
                     delete_after=12)
                 return False
-
             if not info.get('url'):
                 raise ValueError("Failed to extract media URL")
 
-            self._record_request(info, playback_speed, requester)
-
-            thumbnail_url = info.get('thumbnail')
+            self.current_item = item
             self.current_source = None
             self.current_video_info = info
             self.current_media_url = info['webpage_url']
-
-            await self.create_player_embed(channel, info['webpage_url'], info['title'], playback_speed, thumbnail_url, requester)
+            self.current_playback_speed = item.speed
+            await self._record(item.requester, 'request')
+            await self.create_player_embed(channel)
 
             log_debug(self.bot, f"Streaming {info['webpage_url']} | python: {sys.executable} | "
                                 f"ffmpeg: {self.ffmpeg_path} | deno: {shutil.which('deno')}")
-            source = self._make_source(info, stream_info, playback_speed, start=self.START_OFFSET)
-
+            source = self._make_source(info, stream_info, item.speed, start=self.START_OFFSET)
             try:
                 # Wait for the first frame off the event loop so playback starts
                 # in real time instead of bursting to catch up.
                 await asyncio.to_thread(source.prime)
+                if generation != self._generation:
+                    source.cleanup()
+                    return None
                 if not voice_client.is_connected():
                     source.cleanup()
                     return False
-
                 # Read the volume now, not when the song was requested, so /volume
                 # also applies to songs that were already queued.
-                voice_client.play(discord.PCMVolumeTransformer(
-                    source, volume=self.volume if volume is None else volume), after=self._after_play)
+                voice_client.play(discord.PCMVolumeTransformer(source, volume=self.volume),
+                                  after=self._make_after(generation))
             except Exception:
                 source.cleanup()
                 raise
 
-            self.is_playing = True
             self.current_source = source
             self.current_stream_info = stream_info
-            asyncio.create_task(self.update_progress_bar(
-                voice_client, info, playback_speed, requester, thumbnail_url))
+            self._emit('track_start', info=info)
+            asyncio.create_task(self.update_progress_bar(voice_client, info))
             return True
 
         except Exception as e:
-            log_error(self.bot, f"Error in play_youtube_audio ({media_url}): {e}")
+            log_error(self.bot, f"Error playing ({query}): {e}")
             try:
-                await channel.send(f"Couldn't play: {media_url}", delete_after=12)
+                await channel.send(f"Couldn't play: {query}", delete_after=12)
             except discord.HTTPException:
                 pass
             return False
 
-    def _record_request(self, info, playback_speed, requester):
-        """Stores a song request in the stats database. A DB error never stops playback."""
-        try:
-            with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
-                conn.execute('''
-                    INSERT INTO music_actions (
-                        guild_id, user_id, user_name, media_title, media_url,
-                        genre, playback_speed, duration, action
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'request')
-                ''', (
-                    self.guild.id,
-                    requester.id if requester else None,
-                    requester.display_name if requester else 'Unknown',
-                    info['title'],
-                    info['webpage_url'],
-                    info.get('genre') or 'Unknown',
-                    playback_speed,
-                    info.get('duration'),
-                ))
-        except sqlite3.Error as e:
-            log_error(self.bot, f"SQLite Error recording song request: {e}")
+    def _make_after(self, generation: int) -> Callable:
+        """The after-play callback for one song; runs in discord.py's audio thread."""
+        def after(error):
+            if error:
+                log_error(self.bot, f"Error in after_play: {error}")
+            future = asyncio.run_coroutine_threadsafe(self._on_track_end(generation), self.bot.loop)
+            try:
+                future.result()
+            except Exception as e:
+                log_error(self.bot, f"Error playing the next song: {e}")
+        return after
 
-    def _after_play(self, error):
-        """Callback function to be called after a song finishes playing."""
-        if error:
-            log_error(self.bot, f"Error in after_play: {error}")
-        future = asyncio.run_coroutine_threadsafe(
-            self._play_next_in_queue(), self.bot.loop)
-        try:
-            future.result()
-        except Exception as e:
-            log_error(self.bot, f"Error in _play_next_in_queue: {e}")
+    async def _on_track_end(self, generation: int) -> None:
+        if generation != self._generation:
+            return  # stopped or replaced meanwhile; that path already cleaned up
+        self._emit('track_end')
+        await self._play_next()
 
-    async def add_to_queue(self, ctx, url, playback_speed=1.0):
-        self.queue.append((url, playback_speed, ctx.author, ctx.channel))
+    async def _play_next(self) -> None:
+        """Plays the next queued song, or finishes up when the queue is empty."""
+        if not self.queue:
+            await self._finish()
+            return
+        item = self.queue.pop(0)
+        self._emit('queue_change')
+        voice_client = self.voice_client
+        if not voice_client:
+            await self._finish()
+            return
+        await self._start(item, voice_client)
 
-    async def stop_playing(self):
-        """Stops the music player and clears the state."""
+    async def _finish(self) -> None:
+        """Clears the current song and player message, and starts the idle timer.
+
+        Safe to call more than once (stop and the after-play callback both can).
+        """
         await self.delete_player_embed()
+        was_playing = self.is_playing
         self.is_playing = False
+        self._reset_current()
+        if self.voice_client:
+            await self.start_disconnect_timer()
+        if was_playing:
+            self._emit('stop')
+
+    def _reset_current(self) -> None:
+        self.current_item = None
         self.current_video_info = None
         self.current_media_url = None
-        await self.start_disconnect_timer()
-        self.manager.cleanup_player(self.guild.id)
+        self.current_source = None
+        self.current_stream_info = None
+        self.current_playback_speed = 1.0
 
-    async def delete_player_embed(self):
+    async def _record(self, user, action: str, raise_errors: bool = False) -> None:
+        """Stores a request/like/skip of the current song. A DB error never stops playback."""
+        try:
+            await self.stats.record(self.guild.id, user, self.current_video_info or {},
+                                    self.current_playback_speed, action)
+        except sqlite3.Error as e:
+            log_error(self.bot, f"Error recording music {action}: {e}")
+            if raise_errors:
+                raise
+
+    def _make_source(self, info, stream_info, playback_speed, start) -> YTDLPAudio:
+        """Builds the yt-dlp -> FFmpeg stream for a song, starting `start` seconds in."""
+        cookie_file = self.cookie_file if self.cookie_file.is_file() else None
+        return YTDLPAudio(
+            info['webpage_url'], executable=self.ffmpeg_path,
+            info=stream_info, cookie_file=cookie_file,
+            log_file=self.bot.data_dir / 'logs' / 'stream.log',
+            start=start, speed=playback_speed,
+            **self._get_ffmpeg_options(playback_speed, start))
+
+    def _get_ffmpeg_options(self, playback_speed, start=START_OFFSET) -> dict:
+        """Returns the FFmpeg options for a playback speed and start position (seconds)."""
+        options = '-vn'
+        if playback_speed != 1.0:
+            # Resample to 48 kHz first so the speed factor is exact for any source rate.
+            options += f' -filter:a "aresample=48000,asetrate=48000*{playback_speed},aresample=48000"'
+        return {'before_options': f'-ss {start:.2f}', 'options': options}
+
+    @staticmethod
+    def _catch_up(new, old, timeout=15):
+        """Blocking: reads ahead in `new` until it reaches `old`'s position, then primes it.
+
+        Run in a worker thread. The old stream keeps playing while the new one
+        starts, so the new one has to skip what was played meanwhile.
+        """
+        new.prime()  # wait out yt-dlp/FFmpeg startup first; the old stream plays on meanwhile
+        deadline = time.monotonic() + timeout
+        while new.position < old.position and time.monotonic() < deadline:
+            if not new.read():
+                raise RuntimeError("Stream ended while changing speed")
+        new.prime()  # have the next frame ready for the swap
+
+    # ------------------------------------------------------------------- embed
+    def _player_title(self, playback_speed: float) -> str:
+        if playback_speed > 1.0:
+            return f"{self.PLAYER_ICON} Fast Playing"
+        if playback_speed < 1.0:
+            return f"{self.PLAYER_ICON} Slow Playing"
+        return f"{self.PLAYER_ICON} Now Playing"
+
+    def build_embed(self, position: float = 0.0) -> discord.Embed:
+        """The player embed for the current song at `position` seconds (song time)."""
+        info = self.current_video_info or {}
+        duration = info.get('duration') or 0
+        requester = self.current_item.requester if self.current_item else None
+        embed = discord.Embed(
+            title=self._player_title(self.current_playback_speed),
+            description=f"[{info.get('title')}]({info.get('webpage_url')})",
+            color=discord.Color.blurple()
+        )
+        embed.set_thumbnail(url=info.get('thumbnail') or self.DEFAULT_THUMBNAIL)
+        if self.queue:
+            nxt = self.queue[0]
+            value = f"[Next Song]({nxt.query})" if nxt.is_url else f"[{nxt.query}]"
+            embed.add_field(name="Up Next", value=value, inline=False)
+        progress = min(position / duration, 1.0) if duration else 0.0
+        embed.add_field(
+            name="Progress",
+            value=f"[{format_time(position)}] {generate_progress_bar(progress)} {format_time(duration)}",
+            inline=False)
+        embed.set_footer(
+            text=f"Requested by {requester.display_name}" if requester else "Requested by someone")
+        return embed
+
+    async def create_player_embed(self, channel) -> None:
+        """Shows the player for the current song: edits the existing message or sends one."""
+        embed = self.build_embed()
+        if self.player_message:
+            try:
+                await self.player_message.edit(embed=embed)
+                return  # the buttons are already on it
+            except discord.NotFound:
+                pass
+        self.player_message = await channel.send(embed=embed)
+        for reaction in self.REACTIONS:
+            try:
+                await self.player_message.add_reaction(reaction)
+            except discord.Forbidden:
+                log_error(self.bot, f"Missing permissions to add reactions in {channel.name}")
+                break
+
+    async def update_progress_bar(self, voice_client, video_info) -> None:
+        """Keeps the player embed's progress bar current while the song plays.
+
+        The position comes from the audio source (frames actually played), so
+        pauses and live speed changes are reflected exactly. Times are song time.
+        """
+        last_state = None
+        last_edit = 0.0
+        # Stop when playback ends or another song has taken over the player.
+        while (voice_client.is_playing() or voice_client.is_paused()) \
+                and self.current_video_info is video_info:
+            source = self.current_source
+            position = source.position if source is not None else 0.0
+            state = (voice_client.is_paused(), self.current_playback_speed)
+            now = time.monotonic()
+
+            # Poll every second, but edit the message only every ~5 s while playing,
+            # or right away on pause/resume or a speed change (Discord rate limits).
+            if state == last_state and (state[0] or now - last_edit < 5):
+                await asyncio.sleep(1)
+                continue
+            last_state, last_edit = state, now
+
+            if self.player_message:
+                try:
+                    await self.player_message.edit(embed=self.build_embed(position))
+                except discord.NotFound:
+                    self.player_message = None
+                    break
+                except discord.HTTPException as e:
+                    log_debug(self.bot, f"Progress bar update failed: {e}")
+
+            await asyncio.sleep(1)
+
+    async def delete_player_embed(self) -> None:
         # Stopping playback triggers cleanup both from the caller and from the
         # after-play callback, so claim the message before awaiting to make a
         # second concurrent call a no-op.
@@ -471,79 +654,35 @@ class MusicPlayer:
         except discord.NotFound:
             pass  # already deleted
         except discord.HTTPException as e:
-            log_error(self.bot, f"Failed to delete player message: {str(e)}")
+            log_error(self.bot, f"Failed to delete player message: {e}")
 
-    def _make_source(self, info, stream_info, playback_speed, start):
-        """Builds the yt-dlp -> FFmpeg stream for a song, starting `start` seconds in."""
-        cookie_file = self.cookie_file if self.cookie_file.is_file() else None
-        return YTDLPAudio(
-            info['webpage_url'], executable=self.ffmpeg_path,
-            info=stream_info, cookie_file=cookie_file,
-            log_file=self.bot.data_dir / 'logs' / 'stream.log',
-            start=start, speed=playback_speed,
-            **self._get_ffmpeg_options(playback_speed, start))
-
-    def _get_ffmpeg_options(self, playback_speed, start=START_OFFSET):
-        """Returns the FFmpeg options for a playback speed and start position (seconds)."""
-        options = '-vn'
-        if playback_speed != 1.0:
-            # Resample to 48 kHz first so the speed factor is exact for any source rate.
-            options += f' -filter:a "aresample=48000,asetrate=48000*{playback_speed},aresample=48000"'
-        return {'before_options': f'-ss {start:.2f}', 'options': options}
-
-    async def _play_next_in_queue(self):
-        """Plays the next song in the queue, if available."""
-        if len(self.queue) > 0:
-            url, playback_speed, requester, channel = self.queue.pop(0)
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=self.guild)
-
-            if not voice_client:
-                return
-
-            await self.play_youtube_audio(channel, voice_client, url, playback_speed, requester=requester)
-        else:
-            await self.stop_playing()
-
-    async def start_disconnect_timer(self):
+    # -------------------------------------------------------------- idle timer
+    async def start_disconnect_timer(self) -> None:
         """Starts a timer to disconnect the bot after inactivity."""
         if self.disconnect_timer:
-            # timer is running arleady
-            return
+            return  # already running
+        log_debug(self.bot, f"Starting disconnect timer for guild: {self.guild.name} ({self.guild.id})")
+        self.disconnect_timer = asyncio.create_task(self._disconnect_after_timeout())
 
-        log_debug(
-            self.bot, f"Starting disconnect timer for guild: {self.guild.name} ({self.guild.id})")
-        self.disconnect_timer = asyncio.create_task(
-            self._disconnect_after_timeout())
-
-    async def cancel_disconnect_timer(self):
+    async def cancel_disconnect_timer(self) -> None:
         """Cancels the disconnect timer if it's running."""
         if self.disconnect_timer:
             self.disconnect_timer.cancel()
             self.disconnect_timer = None
-            log_debug(
-                self.bot, f"Canceled disconnect timer for guild: {self.guild.name} ({self.guild.id})")
+            log_debug(self.bot, f"Canceled disconnect timer for guild: {self.guild.name} ({self.guild.id})")
 
-    async def _disconnect_after_timeout(self):
+    async def _disconnect_after_timeout(self) -> None:
         """Waits for the inactivity duration and disconnects the bot."""
         try:
             await asyncio.sleep(self.inactivity_duration)
-            voice_client = discord.utils.get(
-                self.bot.voice_clients, guild=self.guild)
-
-            # stop_playing() drops this player from the manager, so a newer player
-            # may own the voice connection by now; never cut that one off.
-            current = self.manager.players.get(self.guild.id)
-            if current is not None and current is not self and current.is_playing:
-                return
-            if voice_client and not (voice_client.is_playing() or voice_client.is_paused()):
+            self.disconnect_timer = None
+            voice_client = self.voice_client
+            if voice_client and not self.is_playing \
+                    and not (voice_client.is_playing() or voice_client.is_paused()):
                 await voice_client.disconnect()
-                log_debug(
-                    self.bot, f"Disconnected from voice channel in guild '{self.guild.name}' due to inactivity.")
-                await self.stop_playing()
+                log_debug(self.bot, f"Disconnected from voice channel in guild '{self.guild.name}' due to inactivity.")
+                await self._finish()
         except asyncio.CancelledError:
-            log_debug(
-                self.bot, f"Disconnect timer was canceled for guild: {self.guild.name} ({self.guild.id})")
+            log_debug(self.bot, f"Disconnect timer was canceled for guild: {self.guild.name} ({self.guild.id})")
         except Exception as e:
-            log_error(
-                self.bot, f"Error in disconnect timer for guild '{self.guild.name}': {e}")
+            log_error(self.bot, f"Error in disconnect timer for guild '{self.guild.name}': {e}")

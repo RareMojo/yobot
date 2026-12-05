@@ -1,23 +1,32 @@
-from utils.logger import log_debug
+from typing import Optional
+
 from cogs.Music.music_player import MusicPlayer
+from cogs.Music.music_stats import MusicStats
+from utils.logger import log_debug
+
 
 class MusicManager:
-    def __init__(self, bot):
-        self.bot = bot
-        self.players = {}
+    """Keeps one MusicPlayer per guild.
 
-    async def get_player(self, guild):
-        """Retrieve the MusicPlayer for a guild, creating one if it doesn't exist."""
-        if guild.id not in self.players:
-            self.players[guild.id] = self.create_player(guild)
-        return self.players[guild.id]
-    
-    def create_player(self, guild):
-        """Method to create a MusicPlayer instance for a guild."""
-        return MusicPlayer(self.bot, guild, self)
-    
-    def cleanup_player(self, guild_id):
-        """Remove the MusicPlayer instance for a guild."""
-        if guild_id in self.players:
-            del self.players[guild_id]
+    Players live as long as the bot is in the guild (stopping music doesn't
+    remove them), so listeners registered on a player keep working across songs.
+    """
+
+    def __init__(self, bot, stats: MusicStats):
+        self.bot = bot
+        self.stats = stats
+        self.players: dict[int, MusicPlayer] = {}
+
+    def get(self, guild_id: int) -> Optional[MusicPlayer]:
+        """The guild's player, or None. Never creates one."""
+        return self.players.get(guild_id)
+
+    def get_or_create(self, guild) -> MusicPlayer:
+        player = self.players.get(guild.id)
+        if player is None:
+            player = self.players[guild.id] = MusicPlayer(self.bot, guild, self.stats)
+        return player
+
+    def remove(self, guild_id: int) -> None:
+        if self.players.pop(guild_id, None) is not None:
             log_debug(self.bot, f"Cleaned up MusicPlayer for guild ID: {guild_id}")
