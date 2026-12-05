@@ -58,6 +58,8 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
     @commands.hybrid_command(name="play", help="Plays a song provided by the user. Can be search term or URL.")
     async def play_song(self, ctx, song: str):
         """Plays a song based on the provided song URL or search term."""
+        # Joining voice can exceed Discord's 3s slash-command reply window.
+        await ctx.defer()
         music_player = await self.music_manager.get_player(ctx.guild)
         voice_client = await join_voice_channel(self.bot, ctx, self.music_channel_ids)
         if voice_client is None:
@@ -84,6 +86,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
     @commands.hybrid_command(name="replay", help="Plays the most recent song played in general.")
     async def replay_song(self, ctx):
         """Plays the most recent song played in the current guild."""
+        await ctx.defer()
         music_player = await self.music_manager.get_player(ctx.guild)
         try:
             with sqlite3.connect(self.bot.data_dir / 'server_stats.db') as conn:
@@ -135,6 +138,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
     async def _play_with_speed(self, ctx, song: str, speed: float, label: str, volume: int):
         """Helper to play songs with different speeds."""
+        await ctx.defer()
         music_player = await self.music_manager.get_player(ctx.guild)
         try:
             voice_client = await join_voice_channel(self.bot, ctx, self.music_channel_ids)
@@ -550,6 +554,7 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
 
     @commands.hybrid_command(name="musicstats", help="request/like/skip/duration | all/today/week/month | song/hour/day | bar/pie")
     async def music_stats(self, ctx, stat_type: str = "request", timeframe: str = "all", user: discord.Member = None, chart: str = None, group: str = "song"):
+        await ctx.defer()  # chart generation can exceed the 3s reply window
         valid_stat_types = ['request', 'like', 'skip', 'duration']
         valid_timeframes = ['all', 'today', 'week', 'month']
         valid_charts = ['bar', 'pie', None]

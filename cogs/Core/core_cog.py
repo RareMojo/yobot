@@ -96,6 +96,7 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     @commands.hybrid_command(name="helpyobot", help="Displays help with available commands.")
     async def help_command(self, ctx: commands.Context):
         """Sends the help command with available commands to the user via DM, grouped by cog."""
+        await ctx.defer(ephemeral=True)  # sending several DMs can exceed the 3s reply window
 
         text_logo = self.bot.text_logo.read_text()
 
@@ -177,15 +178,22 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
 
         try:
             to_delete = []
+            skipped = 0
             # Cap how far back we scan so a huge channel can't stall the command.
             async for message in ctx.channel.history(limit=max(amount * 20, 1000)):
                 if len(to_delete) >= amount:
                     break
-                if is_bot_message(message) and not is_protected_message(message):
-                    to_delete.append(message)
+                if is_bot_message(message):
+                    if is_protected_message(message):
+                        skipped += 1
+                    else:
+                        to_delete.append(message)
+
+            skipped_note = (f" Skipped {skipped} protected message(s) (song requests / player)."
+                            if skipped else "")
 
             if not to_delete:
-                await ctx.send("No messages to delete.", delete_after=5)
+                await ctx.send(f"No messages to delete.{skipped_note}", delete_after=15)
                 return
 
             # Bulk delete only accepts 2-100 messages under 14 days old; older ones
@@ -210,7 +218,11 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
                 except NotFound:
                     pass
 
-            await ctx.send(f"Deleted {deleted} of my own messages.", delete_after=5)
+            # Protected messages are skipped, so deletions may reach far up the channel;
+            # say so, otherwise it looks like nothing happened.
+            oldest_days = (discord.utils.utcnow() - to_delete[-1].created_at).days
+            age_note = f" The oldest was {oldest_days} day(s) old." if oldest_days >= 1 else ""
+            await ctx.send(f"Deleted {deleted} of my own messages.{age_note}{skipped_note}", delete_after=15)
         except NotFound:
             await ctx.send("Some messages were already deleted.", delete_after=5)
         except Forbidden:
@@ -245,6 +257,7 @@ class CoreCog(commands.Cog, name="CoreCog", description="The core cog for the bo
     )
     @commands.has_guild_permissions(manage_messages=True)
     async def command_stats(self, ctx, timeframe: str = "all", user: discord.User = None, command_name: str = None, chart: str = None, group: str = "command"):
+        await ctx.defer()  # chart generation can exceed the 3s reply window
         """
         Consolidated command to show command usage stats based on timeframe, user, command_name, or chart.
         """
