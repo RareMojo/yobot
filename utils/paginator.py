@@ -22,7 +22,7 @@ class Paginator(discord.ui.View):
         await interaction.response.edit_message(embed=embed, view=self)
 
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.primary)
-    async def previous_button(self, button: discord.ui.Button, interaction: discord.Interaction):
+    async def previous_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Create a button that goes to the previous page."""
         if self.current_page > 0:
             self.current_page -= 1
@@ -31,7 +31,7 @@ class Paginator(discord.ui.View):
             await interaction.response.defer() # first page
 
     @discord.ui.button(label="Next", style=discord.ButtonStyle.primary)
-    async def next_button(self, button: discord.ui.Button, interaction: discord.Interaction):
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Create a button that goes to the next page."""
         if self.current_page < len(self.pages) - 1:
             self.current_page += 1
@@ -60,7 +60,7 @@ class Paginator(discord.ui.View):
         self.message = await self.ctx.send(embed=embed, view=self)
 
     @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger)
-    async def stop_button(self, button: discord.ui.Button, interaction: discord.Interaction):
+    async def stop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Create a button that stops the paginator."""
         await interaction.response.defer()
         self.stop()

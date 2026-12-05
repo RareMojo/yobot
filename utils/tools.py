@@ -1,5 +1,7 @@
 
 import discord
+import matplotlib
+matplotlib.use('Agg')  # render charts to files only; never open a GUI window
 import matplotlib.pyplot as plt
 import numpy as np
 import json
@@ -336,6 +338,9 @@ async def generate_bar_chart(ctx, data, title=None, xlabel=None, ylabel=None, gr
         if group == 'song':
             labels = [row[0] for row in data]  # media_title
             values = [row[2] for row in data]  # count
+        elif group == 'command':
+            labels = [row[0] for row in data]  # command_name
+            values = [row[1] for row in data]  # count
         elif group == 'hour':
             # Format hour as 'HH:00'
             labels = [f"{int(row[0]):02d}:00" for row in data]
@@ -398,6 +403,9 @@ async def generate_pie_chart(ctx, data, title=None, group='song'):
         if group == 'song':
             labels = [row[0] for row in data]  # media_title
             values = [row[2] for row in data]  # count
+        elif group == 'command':
+            labels = [row[0] for row in data]  # command_name
+            values = [row[1] for row in data]  # count
         elif group == 'hour':
             labels = [f"{int(row[0]):02d}:00" for row in data]
             values = [row[1] for row in data]  # count
