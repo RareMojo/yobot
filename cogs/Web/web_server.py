@@ -1,0 +1,497 @@
+"""The aiohttp app behind the music web UI.
+
+Access rules (agreed with the owner):
+- Log in with Discord; you see the servers you share with the bot.
+- Only members in the bot's voice channel can use the controls.
+- When the bot isn't in voice, a member who is in a voice channel can request a
+  song and the bot joins *their* channel (like /play).
+Everything goes through the MusicPlayer control API; nothing here plays audio.
+"""
+import asyncio
+import collections
+import secrets
+import time
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlsplit
+
+import discord
+from aiohttp import WSMsgType, web
+
+from cogs.Music.music_player import MusicPlayer, QueueItem
+from cogs.Web.auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, DiscordOAuth, SessionStore, set_cookie
+from utils.logger import log_debug, log_error, log_info
+
+CSRF_HEADER = "X-Requested-With"
+CSRF_VALUE = "yobot"
+MAX_QUERY_LENGTH = 300
+RATE_LIMIT = (30, 30.0)  # actions per seconds, per user
+REQUEST_ICON = ":satellite: "
+
+KEY_BOT = web.AppKey("bot", object)
+KEY_WEB = web.AppKey("web", object)
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class WebState:
+    """What the routes share: sessions, OAuth, the live connections, the access rules."""
+
+    def __init__(self, bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_getter: Callable):
+        self.bot = bot
+        self.oauth = oauth
+        self.sessions = sessions
+        self._music_cog = music_cog_getter
+        self.sockets: dict[int, set] = collections.defaultdict(set)  # guild id -> {(ws, user_id)}
+        self._listening: dict[int, MusicPlayer] = {}
+        self._pending: set[int] = set()
+        self._actions: dict[int, collections.deque] = collections.defaultdict(collections.deque)
+        self._tasks: set[asyncio.Task] = set()
+
+    # ---------------------------------------------------------------- lookups
+    @property
+    def music(self):
+        cog = self._music_cog()
+        if cog is None:
+            raise ApiError(503, "The music module isn't loaded.")
+        return cog
+
+    def guild_for(self, user, guild_id: int):
+        """(guild, member) for a guild the user shares with the bot, else 404."""
+        guild = self.bot.get_guild(guild_id)
+        member = guild.get_member(user.id) if guild else None
+        if member is None:
+            raise ApiError(404, "Server not found.")
+        return guild, member
+
+    def visible_guilds(self, user) -> list:
+        return [g for g in self.bot.guilds if g.get_member(user.id) is not None]
+
+    def player(self, guild) -> MusicPlayer:
+        """The guild's player, with our listener attached (players persist per guild)."""
+        player = self.music.music_manager.get_or_create(guild)
+        if self._listening.get(guild.id) is not player:
+            old = self._listening.get(guild.id)
+            if old is not None:
+                old.remove_listener(self.on_player_event)
+            player.add_listener(self.on_player_event)
+            self._listening[guild.id] = player
+        return player
+
+    def detach(self) -> None:
+        for player in self._listening.values():
+            player.remove_listener(self.on_player_event)
+        self._listening.clear()
+
+    @staticmethod
+    def bot_voice(guild):
+        vc = guild.voice_client
+        return vc if vc is not None and vc.is_connected() else None
+
+    def access(self, guild, member) -> dict:
+        vc = self.bot_voice(guild)
+        bot_channel = vc.channel if vc else None
+        user_channel = member.voice.channel if member.voice else None
+        can_control = bot_channel is not None and user_channel is not None and user_channel.id == bot_channel.id
+        can_start = bot_channel is None and user_channel is not None
+        return {"bot_channel": bot_channel, "user_channel": user_channel,
+                "can_control": can_control, "can_start": can_start, "voice_client": vc}
+
+    def text_channel(self, guild, player: MusicPlayer):
+        """Where the player posts its embed: the current player message's channel, or a music channel."""
+        if player.player_message is not None:
+            return player.player_message.channel
+        for channel_id in self.bot.config.get("music_channel_ids", []):
+            channel = guild.get_channel(channel_id)
+            if channel is not None:
+                return channel
+        return None
+
+    def run_background(self, coro) -> asyncio.Task:
+        """Runs a coroutine after the response is sent, keeping a reference and logging failures."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+
+        def done(t):
+            self._tasks.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                log_error(self.bot, f"Web request failed: {t.exception()}")
+
+        task.add_done_callback(done)
+        return task
+
+    def check_rate(self, user) -> None:
+        limit, window = RATE_LIMIT
+        stamps = self._actions[user.id]
+        now = time.monotonic()
+        while stamps and now - stamps[0] > window:
+            stamps.popleft()
+        if len(stamps) >= limit:
+            raise ApiError(429, "Slow down a little.")
+        stamps.append(now)
+
+    # --------------------------------------------------------------- snapshots
+    def snapshot(self, guild, member) -> dict:
+        player = self.player(guild)
+        acc = self.access(guild, member)
+        playing = player.now_playing()
+        if playing is not None:
+            requester = playing["requester"]
+            playing["requester"] = getattr(requester, "display_name", None)
+        return {
+            "guild": {"id": str(guild.id), "name": guild.name,
+                      "icon": guild.icon.url if guild.icon else None},
+            "bot_channel": _channel_json(acc["bot_channel"]),
+            "user_channel": _channel_json(acc["user_channel"]),
+            "can_control": acc["can_control"],
+            "can_start": acc["can_start"],
+            "voice_channels": [_channel_json(c) for c in guild.voice_channels],
+            "has_music_channel": self.text_channel(guild, player) is not None,
+            "loading": bool(player.is_playing and playing is None),
+            "now_playing": playing,
+            "queue": [{"query": item.query, "is_url": item.is_url, "speed": item.speed,
+                       "requester": getattr(item.requester, "display_name", None)}
+                      for item in player.queue_snapshot()],
+            "volume": int(self.bot.config.get("media_volume", 10)),
+            "speeds": list(MusicPlayer.SPEEDS),
+            "server_time": time.time(),
+        }
+
+    # -------------------------------------------------------------- live push
+    def on_player_event(self, event, player, data) -> None:
+        self.schedule_push(player.guild.id)
+
+    def schedule_push(self, guild_id: int) -> None:
+        """Pushes a fresh snapshot to the guild's sockets, coalescing bursts of events."""
+        if not self.sockets.get(guild_id) or guild_id in self._pending:
+            return
+        self._pending.add(guild_id)
+        asyncio.get_running_loop().create_task(self._push(guild_id))
+
+    async def _push(self, guild_id: int) -> None:
+        await asyncio.sleep(0.05)
+        self._pending.discard(guild_id)
+        guild = self.bot.get_guild(guild_id)
+        for ws, user_id in list(self.sockets.get(guild_id, ())):
+            member = guild.get_member(user_id) if guild else None
+            try:
+                if member is None:
+                    await ws.close()
+                    continue
+                await ws.send_json({"type": "state", "state": self.snapshot(guild, member)})
+            except (ConnectionResetError, RuntimeError):
+                self.sockets[guild_id].discard((ws, user_id))
+            except Exception as e:
+                log_error(self.bot, f"Web push failed: {e}")
+
+    async def close_sockets(self) -> None:
+        for conns in list(self.sockets.values()):
+            for ws, _ in list(conns):
+                await ws.close(code=1001, message=b"Server shutting down")
+        self.sockets.clear()
+
+
+def _channel_json(channel) -> Optional[dict]:
+    return {"id": str(channel.id), "name": channel.name} if channel is not None else None
+
+
+# ------------------------------------------------------------------ middleware
+def _origin_ok(request: web.Request, state: WebState) -> bool:
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return True
+    allowed = {urlsplit(state.oauth.public_url).netloc, request.host}
+    return urlsplit(origin).netloc in allowed
+
+
+@web.middleware
+async def guard(request: web.Request, handler):
+    """CSRF/origin checks for state-changing requests, JSON errors, security headers."""
+    state: WebState = request.app[KEY_WEB]
+    try:
+        if request.method == "POST":
+            if request.headers.get(CSRF_HEADER) != CSRF_VALUE or not _origin_ok(request, state):
+                raise ApiError(403, "Cross-site request refused.")
+        response = await handler(request)
+    except ApiError as e:
+        response = web.json_response({"error": e.message}, status=e.status)
+    except web.HTTPException as e:
+        if not request.path.startswith("/api/"):
+            raise
+        response = web.json_response({"error": e.reason}, status=e.status)
+    if not isinstance(response, web.WebSocketResponse):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self' ws: wss:; frame-ancestors 'none'")
+    return response
+
+
+def current_user(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    user = state.sessions.get(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise ApiError(401, "Log in with Discord first.")
+    return user
+
+
+# ------------------------------------------------------------------- auth routes
+async def login(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    if state.oauth.client_id is None:
+        raise web.HTTPServiceUnavailable(text="The bot is still starting; try again in a moment.")
+    nonce = secrets.token_urlsafe(24)
+    response = web.HTTPFound(state.oauth.authorize_url(nonce))
+    set_cookie(response, STATE_COOKIE, nonce, STATE_TTL, state.oauth.secure_cookies)
+    raise response
+
+
+async def callback(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    expected = request.cookies.get(STATE_COOKIE)
+    given = request.query.get("state", "")
+    code = request.query.get("code")
+    if not expected or not secrets.compare_digest(expected, given) or not code:
+        raise web.HTTPFound("/")  # cancelled, expired or forged: start over
+    user = await state.oauth.fetch_user(code)
+    if not state.visible_guilds(user):
+        raise web.HTTPForbidden(text="You aren't in any server with this bot.")
+    response = web.HTTPFound("/")
+    set_cookie(response, SESSION_COOKIE, state.sessions.create(user), SESSION_TTL, state.oauth.secure_cookies)
+    response.del_cookie(STATE_COOKIE, path="/")
+    log_info(state.bot, f"Web UI login: {user.name} ({user.id})")
+    raise response
+
+
+async def logout(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    state.sessions.delete(request.cookies.get(SESSION_COOKIE))
+    response = web.json_response({"ok": True})
+    response.del_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+# -------------------------------------------------------------------- api routes
+async def me(request: web.Request):
+    return web.json_response({"user": current_user(request).to_json()})
+
+
+async def guilds(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    return web.json_response({"guilds": [
+        {"id": str(g.id), "name": g.name, "icon": g.icon.url if g.icon else None}
+        for g in state.visible_guilds(user)]})
+
+
+def _guild_id(request: web.Request) -> int:
+    try:
+        return int(request.match_info["guild_id"])
+    except ValueError:
+        raise ApiError(404, "Server not found.")
+
+
+async def guild_state(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    guild, member = state.guild_for(current_user(request), _guild_id(request))
+    return web.json_response(state.snapshot(guild, member))
+
+
+async def _body(request: web.Request) -> dict:
+    if not request.can_read_body:
+        return {}
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ApiError(400, "Expected a JSON body.")
+    if not isinstance(body, dict):
+        raise ApiError(400, "Expected a JSON object.")
+    return body
+
+
+async def action(request: web.Request):
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    name = request.match_info["action"]
+    if name not in ACTIONS:
+        raise ApiError(404, "Unknown action.")
+    state.check_rate(user)
+    body = await _body(request)
+    player = state.player(guild)
+    acc = state.access(guild, member)
+    if name != "play" and not acc["can_control"]:
+        raise ApiError(403, "Join the bot's voice channel to use the controls.")
+    result = await ACTIONS[name](state, guild, member, player, acc, body)
+    log_debug(state.bot, f"Web action {name} by {member.display_name} in {guild.name}")
+    state.schedule_push(guild.id)
+    return web.json_response({"ok": True, **(result or {})})
+
+
+async def _play(state, guild, member, player, acc, body):
+    query = body.get("query")
+    speed = body.get("speed", 1.0)
+    if not isinstance(query, str) or not query.strip():
+        raise ApiError(400, "Enter a song name or URL.")
+    query = query.strip()
+    if len(query) > MAX_QUERY_LENGTH:
+        raise ApiError(400, f"Keep it under {MAX_QUERY_LENGTH} characters.")
+    if speed not in MusicPlayer.SPEEDS:
+        raise ApiError(400, "Unknown speed.")
+    if not (acc["can_control"] or acc["can_start"]):
+        if acc["user_channel"] is None:
+            raise ApiError(403, "Join a voice channel first.")
+        raise ApiError(403, "The bot is in another voice channel; join it to add songs.")
+    channel = state.text_channel(guild, player)
+    if channel is None:
+        raise ApiError(409, "This server has no music text channel configured.")
+    if len(player.queue) >= player.MAX_QUEUE:
+        raise ApiError(409, f"The queue is full ({player.MAX_QUEUE} songs).")
+
+    voice_client = acc["voice_client"]
+    if voice_client is None:
+        try:
+            voice_client = await acc["user_channel"].connect()
+        except (discord.ClientException, discord.Forbidden, asyncio.TimeoutError) as e:
+            raise ApiError(409, f"Couldn't join your voice channel: {e}")
+
+    speed_note = f" at {speed}x" if speed != 1.0 else ""
+    try:
+        await channel.send(f"{REQUEST_ICON} **Song Requested** from the web by {member.display_name}{speed_note}\n{query}")
+    except discord.HTTPException:
+        pass  # the request still plays
+    # play() can take a while (lookup, buffering); answer the browser right away.
+    result = "queued" if player.is_playing else "started"
+    state.run_background(player.play(QueueItem(query, float(speed), member, channel), voice_client))
+    return {"result": result}
+
+
+async def _pause(state, guild, member, player, acc, body):
+    return {"changed": player.pause()}
+
+
+async def _resume(state, guild, member, player, acc, body):
+    return {"changed": player.resume()}
+
+
+async def _skip(state, guild, member, player, acc, body):
+    return {"changed": await player.skip(member)}
+
+
+async def _stop(state, guild, member, player, acc, body):
+    return {"changed": await player.stop()}
+
+
+async def _clear(state, guild, member, player, acc, body):
+    player.clear_queue()
+
+
+async def _replay(state, guild, member, player, acc, body):
+    if not player.replay_current(member, state.text_channel(guild, player)):
+        raise ApiError(409, "Nothing to replay.")
+
+
+async def _like(state, guild, member, player, acc, body):
+    if not await player.like(member):
+        raise ApiError(409, "Nothing is playing.")
+
+
+async def _volume(state, guild, member, player, acc, body):
+    volume = body.get("volume")
+    if not isinstance(volume, int) or isinstance(volume, bool) or not 0 <= volume <= 100:
+        raise ApiError(400, "Volume must be a whole number from 0 to 100.")
+    player.set_volume(volume)
+
+
+async def _speed(state, guild, member, player, acc, body):
+    step = body.get("step")
+    if step not in (-1, 1):
+        raise ApiError(400, "Step must be -1 or 1.")
+    if player.current_video_info is None:
+        raise ApiError(409, "Nothing is playing.")
+    speed = player.current_playback_speed
+    if (step < 0 and speed <= MusicPlayer.SPEEDS[0]) or (step > 0 and speed >= MusicPlayer.SPEEDS[-1]):
+        raise ApiError(409, f"Already at the {'slowest' if step < 0 else 'fastest'} speed.")
+    new_speed = await player.change_speed(step)
+    if new_speed is None:
+        raise ApiError(409, "Couldn't change the speed.")
+    return {"speed": new_speed}
+
+
+ACTIONS = {"play": _play, "pause": _pause, "resume": _resume, "skip": _skip, "stop": _stop,
+           "clear": _clear, "replay": _replay, "like": _like, "volume": _volume, "speed": _speed}
+
+
+async def events(request: web.Request):
+    """WebSocket: a state snapshot now and after every change."""
+    state: WebState = request.app[KEY_WEB]
+    if not _origin_ok(request, state):
+        raise ApiError(403, "Cross-site connection refused.")
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+    entry = (ws, user.id)
+    state.sockets[guild.id].add(entry)
+    try:
+        await ws.send_json({"type": "state", "state": state.snapshot(guild, member)})
+        async for msg in ws:
+            if msg.type == WSMsgType.TEXT and msg.data == "refresh":
+                state.schedule_push(guild.id)
+            elif msg.type == WSMsgType.ERROR:
+                break
+    finally:
+        state.sockets[guild.id].discard(entry)
+    return ws
+
+
+# ---------------------------------------------------------------------- static
+def _static_routes(app: web.Application, dist: Path) -> None:
+    index = dist / "index.html"
+
+    async def index_page(request):
+        if not index.exists():
+            return web.Response(text="The web UI isn't built yet: run `npm install` and `npm run build` in web/.",
+                                content_type="text/plain")
+        return web.FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    app.router.add_get("/", index_page)
+    if (dist / "assets").is_dir():
+        app.router.add_static("/assets", dist / "assets")
+    for extra in ("favicon.svg", "favicon.ico"):
+        if (dist / extra).exists():
+            async def static_file(request, f=dist / extra):
+                return web.FileResponse(f)
+            app.router.add_get(f"/{extra}", static_file)
+
+
+def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_getter: Callable,
+               dist: Path) -> web.Application:
+    app = web.Application(middlewares=[guard], client_max_size=16 * 1024)
+    state = WebState(bot, oauth, sessions, music_cog_getter)
+    app[KEY_BOT] = bot
+    app[KEY_WEB] = state
+    app.router.add_get("/auth/login", login)
+    app.router.add_get("/auth/callback", callback)
+    app.router.add_post("/auth/logout", logout)
+    app.router.add_get("/api/me", me)
+    app.router.add_get("/api/guilds", guilds)
+    app.router.add_get("/api/guilds/{guild_id}", guild_state)
+    app.router.add_get("/api/guilds/{guild_id}/ws", events)
+    app.router.add_post("/api/guilds/{guild_id}/{action}", action)
+    _static_routes(app, dist)
+
+    async def on_shutdown(app):
+        await state.close_sockets()
+        state.detach()
+
+    app.on_shutdown.append(on_shutdown)
+    return app

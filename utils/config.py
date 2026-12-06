@@ -38,6 +38,11 @@ CONFIG_SCHEMA = [
     ("media_volume", 10),
     ("music_channel_ids", "Music text channel ID(s)", _ask_id_list),
     ("guild_whitelist", "Server ID(s) the bot may join", _ask_id_list),
+    # Music web UI (cogs/Web): off by default; also needs DISCORD_CLIENT_SECRET in .env.
+    ("web_enabled", False),
+    ("web_host", "127.0.0.1"),
+    ("web_port", 8080),
+    ("web_public_url", "http://localhost:8080"),
 ]
 
 
