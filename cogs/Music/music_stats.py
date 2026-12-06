@@ -89,3 +89,73 @@ class MusicStats:
             params.append(user_id)
         row = await self.db.afetchone(query, params)
         return row[0] if row and row[0] else None
+
+    # ------------------------------------------------- history and web stats
+    @staticmethod
+    def _filters(guild_id: int, timeframe: str, user_id: Optional[int]) -> tuple[str, list]:
+        where = "guild_id = ?" + timeframe_filter(timeframe)
+        params: list = [guild_id]
+        if user_id is not None:
+            where += " AND user_id = ?"
+            params.append(user_id)
+        return where, params
+
+    async def history(self, guild_id: int, limit: int = 50, before_id: Optional[int] = None,
+                      user_id: Optional[int] = None) -> list[dict]:
+        """The guild's song requests, newest first (timestamps are UTC)."""
+        where, params = self._filters(guild_id, 'all', user_id)
+        if before_id is not None:
+            where += " AND id < ?"
+            params.append(before_id)
+        rows = await self.db.afetchall(
+            f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp "
+            f"FROM music_actions WHERE action = 'request' AND {where} ORDER BY id DESC LIMIT ?",
+            params + [limit])
+        keys = ('id', 'title', 'url', 'user_id', 'user_name', 'speed', 'duration', 'timestamp')
+        return [dict(zip(keys, row)) for row in rows]
+
+    async def summary(self, guild_id: int, timeframe: str, user_id: Optional[int] = None) -> dict:
+        """Totals for a timeframe: plays, listening seconds, songs, listeners, likes, skips."""
+        where, params = self._filters(guild_id, timeframe, user_id)
+        row = await self.db.afetchone(f'''
+            SELECT
+                SUM(action = 'request'),
+                SUM(CASE WHEN action = 'request' THEN duration / COALESCE(NULLIF(playback_speed, 0), 1) END),
+                COUNT(DISTINCT CASE WHEN action = 'request' THEN media_url END),
+                COUNT(DISTINCT CASE WHEN action = 'request' THEN user_id END),
+                SUM(action = 'like'),
+                SUM(action = 'skip')
+            FROM music_actions WHERE {where}''', params)
+        keys = ('plays', 'listening_seconds', 'songs', 'listeners', 'likes', 'skips')
+        return {key: (value or 0) for key, value in zip(keys, row or ())} or dict.fromkeys(keys, 0)
+
+    async def top_songs(self, guild_id: int, action: str, timeframe: str,
+                        user_id: Optional[int] = None, limit: int = 10) -> list[dict]:
+        where, params = self._filters(guild_id, timeframe, user_id)
+        rows = await self.db.afetchall(
+            f"SELECT media_title, media_url, COUNT(*) AS count FROM music_actions "
+            f"WHERE action = ? AND {where} GROUP BY media_url ORDER BY count DESC, MAX(id) DESC LIMIT ?",
+            [action] + params + [limit])
+        return [{'title': t, 'url': u, 'count': c} for t, u, c in rows]
+
+    async def top_listeners(self, guild_id: int, timeframe: str, limit: int = 10) -> list[dict]:
+        """Who requested the most, with their listening time and latest stored name."""
+        where, params = self._filters(guild_id, timeframe, None)
+        rows = await self.db.afetchall(f'''
+            SELECT user_id,
+                   (SELECT user_name FROM music_actions m2 WHERE m2.user_id = m.user_id
+                    ORDER BY id DESC LIMIT 1),
+                   COUNT(*) AS count,
+                   SUM(duration / COALESCE(NULLIF(playback_speed, 0), 1))
+            FROM music_actions m WHERE action = 'request' AND {where}
+            GROUP BY user_id ORDER BY count DESC LIMIT ?''', params + [limit])
+        return [{'user_id': uid, 'user_name': name, 'count': count, 'listening_seconds': secs or 0}
+                for uid, name, count, secs in rows]
+
+    async def activity(self, guild_id: int, timeframe: str, user_id: Optional[int] = None) -> list[list]:
+        """Request counts per [UTC day of week (0 = Sunday), UTC hour]: [[dow, hour, count], ...]."""
+        where, params = self._filters(guild_id, timeframe, user_id)
+        rows = await self.db.afetchall(
+            f"SELECT CAST(strftime('%w', timestamp) AS INTEGER), CAST(strftime('%H', timestamp) AS INTEGER), "
+            f"COUNT(*) FROM music_actions WHERE action = 'request' AND {where} GROUP BY 1, 2", params)
+        return [list(row) for row in rows]

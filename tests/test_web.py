@@ -8,6 +8,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from cogs.Music.music_player import QueueItem
+from cogs.Music.music_stats import MusicStats
 from cogs.Web import web_cog, web_server
 from cogs.Web.auth import SESSION_COOKIE, STATE_COOKIE, DiscordOAuth, SessionStore, WebUser
 
@@ -100,7 +101,7 @@ async def env(bot):
     bot.get_guild = {g.id: g for g in bot.guilds}.get
     bot.config["music_channel_ids"] = [42]
     manager = FakeManager()
-    music_cog = SimpleNamespace(music_manager=manager)
+    music_cog = SimpleNamespace(music_manager=manager, stats=MusicStats(bot.db))
     sessions = SessionStore()
     oauth = DiscordOAuth(lambda: 555, "secret", PUBLIC)
     app = web_server.create_app(bot, oauth, sessions, lambda: music_cog, bot.data_dir / "nodist")
@@ -108,7 +109,7 @@ async def env(bot):
     await client.start_server()
     member = add_member(guild)
     sid = sessions.create(WebUser(id=member.id, name="Alice", avatar=None))
-    env = SimpleNamespace(client=client, guild=guild, other=other, member=member, manager=manager,
+    env = SimpleNamespace(client=client, guild=guild, other=other, member=member, manager=manager, stats=music_cog.stats,
                           sessions=sessions, oauth=oauth, app=app, bot=bot,
                           cookies={"Cookie": f"{SESSION_COOKIE}={sid}"})
     yield env
@@ -351,3 +352,49 @@ async def test_cog_serves_and_shuts_down(bot, monkeypatch, unused_tcp_port):
     finally:
         await cog.cog_unload()
     assert cog.runner is None
+
+
+# ------------------------------------------------------------ history / stats
+async def seed(env, plays=3):
+    bob = SimpleNamespace(id=8, display_name="Bob (old name)")
+    env.guild.members[8] = SimpleNamespace(id=8, display_name="Bob", voice=None,
+                                           display_avatar=SimpleNamespace(url="https://cdn/bob.png"))
+    for i in range(plays):
+        await env.stats.record(env.guild.id, env.member, {"title": f"Song {i}", "webpage_url": f"u{i}", "duration": 120},
+                               1.0, "request")
+    await env.stats.record(env.guild.id, bob, {"title": "Slow one", "webpage_url": "slow", "duration": 90}, 0.75, "request")
+    await env.stats.record(env.guild.id, bob, {"title": "Song 0", "webpage_url": "u0", "duration": 120}, 1.0, "like")
+    await env.stats.record(env.guild.id, env.member, {"title": "Other server", "webpage_url": "x"}, 1.0, "request")
+    env.bot.db.execute("UPDATE music_actions SET guild_id = 2 WHERE media_url = 'x'")
+
+
+async def test_history_pages_and_filters(env, monkeypatch):
+    await seed(env)
+    monkeypatch.setattr(web_server, "HISTORY_PAGE", 2)
+    url = f"/api/guilds/{env.guild.id}/history"
+    page = await (await env.client.get(url, headers=env.cookies)).json()
+    assert [i["title"] for i in page["items"]] == ["Slow one", "Song 2"] and page["more"]
+    first = page["items"][0]
+    assert first["speed"] == 0.75 and first["played_at"].endswith("Z")
+    assert first["requester"] == {"id": "8", "name": "Bob", "avatar": "https://cdn/bob.png"}
+    page = await (await env.client.get(f"{url}?before={page['items'][-1]['id']}", headers=env.cookies)).json()
+    assert [i["title"] for i in page["items"]] == ["Song 1", "Song 0"] and not page["more"]
+    mine = await (await env.client.get(f"{url}?mine=1", headers=env.cookies)).json()
+    assert all(i["requester"]["name"] == "Alice" for i in mine["items"])
+    assert (await env.client.get(f"{url}?before=abc", headers=env.cookies)).status == 400
+    assert (await env.client.get(url)).status == 401
+    assert (await env.client.get(f"/api/guilds/{env.other.id}/history", headers=env.cookies)).status == 404
+
+
+async def test_stats(env):
+    await seed(env)
+    url = f"/api/guilds/{env.guild.id}/stats"
+    data = await (await env.client.get(f"{url}?timeframe=all", headers=env.cookies)).json()
+    assert data["summary"] == {"plays": 4, "listening_seconds": 480, "songs": 4, "listeners": 2,
+                               "likes": 1, "skips": 0}
+    assert data["most_liked"] == [{"title": "Song 0", "url": "u0", "count": 1}]
+    assert [(p["name"], p["count"]) for p in data["top_listeners"]] == [("Alice", 3), ("Bob", 1)]
+    assert sum(cell[2] for cell in data["activity_utc"]) == 4
+    mine = await (await env.client.get(f"{url}?timeframe=week&mine=1", headers=env.cookies)).json()
+    assert mine["summary"]["plays"] == 3 and mine["top_listeners"] == []
+    assert (await env.client.get(f"{url}?timeframe=today", headers=env.cookies)).status == 400

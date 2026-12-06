@@ -65,6 +65,7 @@ TIMEFRAME_FILTERS = {
     'today': " AND DATE(timestamp) = DATE('now')",
     'week': " AND timestamp >= DATE('now', '-7 days')",
     'month': " AND timestamp >= DATE('now', '-30 days')",
+    'year': " AND timestamp >= DATE('now', '-365 days')",
 }
 
 

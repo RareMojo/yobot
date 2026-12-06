@@ -305,6 +305,75 @@ async def guild_state(request: web.Request):
     return web.json_response(state.snapshot(guild, member))
 
 
+STATS_TIMEFRAMES = ("week", "month", "year", "all")
+HISTORY_PAGE = 50
+
+
+def _person(guild, user_id, stored_name) -> dict:
+    """A requester as the page shows them: their current server name and avatar when still a member."""
+    member = guild.get_member(user_id) if user_id is not None else None
+    avatar = getattr(getattr(member, "display_avatar", None), "url", None)
+    return {"id": str(user_id) if user_id is not None else None,
+            "name": member.display_name if member else stored_name,
+            "avatar": avatar}
+
+
+def _utc_iso(timestamp: Optional[str]) -> Optional[str]:
+    return f"{timestamp.replace(' ', 'T')}Z" if timestamp else None
+
+
+def _flag(request: web.Request, name: str) -> bool:
+    return request.query.get(name) in ("1", "true")
+
+
+async def history(request: web.Request):
+    """Song requests, newest first: ?before=<id> pages back, ?mine=1 limits to you."""
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    try:
+        before = int(request.query["before"]) if "before" in request.query else None
+    except ValueError:
+        raise ApiError(400, "Bad page.")
+    rows = await state.music.stats.history(guild.id, HISTORY_PAGE + 1, before,
+                                           member.id if _flag(request, "mine") else None)
+    items = [{"id": row["id"], "title": row["title"], "url": row["url"], "speed": row["speed"] or 1.0,
+              "duration": row["duration"], "played_at": _utc_iso(row["timestamp"]),
+              "requester": _person(guild, row["user_id"], row["user_name"])}
+             for row in rows[:HISTORY_PAGE]]
+    return web.json_response({"items": items, "more": len(rows) > HISTORY_PAGE})
+
+
+async def stats(request: web.Request):
+    """Totals, top songs/likes/skips, top listeners and activity for ?timeframe= and ?mine=1."""
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    timeframe = request.query.get("timeframe", "month")
+    if timeframe not in STATS_TIMEFRAMES:
+        raise ApiError(400, "Unknown timeframe.")
+    user_id = member.id if _flag(request, "mine") else None
+    music_stats = state.music.stats
+    summary, songs, liked, skipped, listeners, activity = await asyncio.gather(
+        music_stats.summary(guild.id, timeframe, user_id),
+        music_stats.top_songs(guild.id, "request", timeframe, user_id),
+        music_stats.top_songs(guild.id, "like", timeframe, user_id, limit=5),
+        music_stats.top_songs(guild.id, "skip", timeframe, user_id, limit=5),
+        music_stats.top_listeners(guild.id, timeframe) if user_id is None else asyncio.sleep(0, []),
+        music_stats.activity(guild.id, timeframe, user_id))
+    return web.json_response({
+        "timeframe": timeframe,
+        "summary": summary,
+        "top_songs": songs,
+        "most_liked": liked,
+        "most_skipped": skipped,
+        "top_listeners": [{**_person(guild, row["user_id"], row["user_name"]),
+                           "count": row["count"], "listening_seconds": row["listening_seconds"]}
+                          for row in listeners],
+        "activity_utc": activity,
+    })
+
+
 async def _body(request: web.Request) -> dict:
     if not request.can_read_body:
         return {}
@@ -486,6 +555,8 @@ def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_gette
     app.router.add_get("/api/guilds", guilds)
     app.router.add_get("/api/guilds/{guild_id}", guild_state)
     app.router.add_get("/api/guilds/{guild_id}/ws", events)
+    app.router.add_get("/api/guilds/{guild_id}/history", history)
+    app.router.add_get("/api/guilds/{guild_id}/stats", stats)
     app.router.add_post("/api/guilds/{guild_id}/{action}", action)
     _static_routes(app, dist)
 
