@@ -101,18 +101,43 @@ class MusicStats:
         return where, params
 
     async def history(self, guild_id: int, limit: int = 50, before_id: Optional[int] = None,
-                      user_id: Optional[int] = None) -> list[dict]:
-        """The guild's song requests, newest first (timestamps are UTC)."""
+                      user_id: Optional[int] = None, viewer_id: Optional[int] = None) -> list[dict]:
+        """The guild's song requests, newest first (timestamps are UTC).
+
+        `liked` says whether `viewer_id` has liked that song in this guild.
+        """
         where, params = self._filters(guild_id, 'all', user_id)
         if before_id is not None:
             where += " AND id < ?"
             params.append(before_id)
         rows = await self.db.afetchall(
-            f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp "
-            f"FROM music_actions WHERE action = 'request' AND {where} ORDER BY id DESC LIMIT ?",
-            params + [limit])
-        keys = ('id', 'title', 'url', 'user_id', 'user_name', 'speed', 'duration', 'timestamp')
-        return [dict(zip(keys, row)) for row in rows]
+            f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp, "
+            f"EXISTS (SELECT 1 FROM music_actions l WHERE l.action = 'like' AND l.guild_id = m.guild_id "
+            f"        AND l.media_url = m.media_url AND l.user_id = ?) "
+            f"FROM music_actions m WHERE action = 'request' AND {where} ORDER BY id DESC LIMIT ?",
+            [viewer_id] + params + [limit])
+        keys = ('id', 'title', 'url', 'user_id', 'user_name', 'speed', 'duration', 'timestamp', 'liked')
+        return [{**dict(zip(keys, row)), 'liked': bool(row[8])} for row in rows]
+
+    async def toggle_like(self, guild_id: int, request_id: int, user) -> Optional[bool]:
+        """Likes the song of a history entry, or takes the user's like back if they had one.
+
+        Returns the new liked state, or None if there is no such request in the guild.
+        """
+        row = await self.db.afetchone(
+            "SELECT media_title, media_url, playback_speed, duration FROM music_actions "
+            "WHERE id = ? AND guild_id = ? AND action = 'request'", (request_id, guild_id))
+        if row is None:
+            return None
+        title, url, speed, duration = row
+        removed = await self.db.aexecute_rowcount(
+            "DELETE FROM music_actions WHERE action = 'like' AND guild_id = ? AND media_url = ? AND user_id = ?",
+            (guild_id, url, user.id))
+        if removed:
+            return False
+        await self.record(guild_id, user, {'title': title, 'webpage_url': url, 'duration': duration},
+                          speed or 1.0, 'like')
+        return True
 
     async def summary(self, guild_id: int, timeframe: str, user_id: Optional[int] = None) -> dict:
         """Totals for a timeframe: plays, listening seconds, songs, listeners, likes, skips."""

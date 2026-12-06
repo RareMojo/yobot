@@ -143,6 +143,7 @@ class WebState:
         if playing is not None:
             requester = playing["requester"]
             playing["requester"] = getattr(requester, "display_name", None)
+            playing["requester_avatar"] = _avatar_url(requester)
         return {
             "guild": {"id": str(guild.id), "name": guild.name,
                       "icon": guild.icon.url if guild.icon else None},
@@ -155,7 +156,8 @@ class WebState:
             "loading": bool(player.is_playing and playing is None),
             "now_playing": playing,
             "queue": [{"query": item.query, "is_url": item.is_url, "speed": item.speed,
-                       "requester": getattr(item.requester, "display_name", None)}
+                       "requester": getattr(item.requester, "display_name", None),
+                       "requester_avatar": _avatar_url(item.requester)}
                       for item in player.queue_snapshot()],
             "volume": int(self.bot.config.get("media_volume", 10)),
             "speeds": list(MusicPlayer.SPEEDS),
@@ -194,6 +196,10 @@ class WebState:
             for ws, _ in list(conns):
                 await ws.close(code=1001, message=b"Server shutting down")
         self.sockets.clear()
+
+
+def _avatar_url(user) -> Optional[str]:
+    return getattr(getattr(user, "display_avatar", None), "url", None)
 
 
 def _channel_json(channel) -> Optional[dict]:
@@ -312,7 +318,7 @@ HISTORY_PAGE = 50
 def _person(guild, user_id, stored_name) -> dict:
     """A requester as the page shows them: their current server name and avatar when still a member."""
     member = guild.get_member(user_id) if user_id is not None else None
-    avatar = getattr(getattr(member, "display_avatar", None), "url", None)
+    avatar = _avatar_url(member)
     return {"id": str(user_id) if user_id is not None else None,
             "name": member.display_name if member else stored_name,
             "avatar": avatar}
@@ -336,12 +342,28 @@ async def history(request: web.Request):
     except ValueError:
         raise ApiError(400, "Bad page.")
     rows = await state.music.stats.history(guild.id, HISTORY_PAGE + 1, before,
-                                           member.id if _flag(request, "mine") else None)
+                                           member.id if _flag(request, "mine") else None, viewer_id=member.id)
     items = [{"id": row["id"], "title": row["title"], "url": row["url"], "speed": row["speed"] or 1.0,
-              "duration": row["duration"], "played_at": _utc_iso(row["timestamp"]),
+              "duration": row["duration"], "played_at": _utc_iso(row["timestamp"]), "liked": row["liked"],
               "requester": _person(guild, row["user_id"], row["user_name"])}
              for row in rows[:HISTORY_PAGE]]
     return web.json_response({"items": items, "more": len(rows) > HISTORY_PAGE})
+
+
+async def like_history(request: web.Request):
+    """Toggles your like on a history entry's song. Any member who shares the server may like."""
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    try:
+        entry_id = int(request.match_info["entry_id"])
+    except ValueError:
+        raise ApiError(404, "No such song in the history.")
+    state.check_rate(user)
+    liked = await state.music.stats.toggle_like(guild.id, entry_id, member)
+    if liked is None:
+        raise ApiError(404, "No such song in the history.")
+    return web.json_response({"ok": True, "liked": liked})
 
 
 async def stats(request: web.Request):
@@ -535,11 +557,13 @@ def _static_routes(app: web.Application, dist: Path) -> None:
     app.router.add_get("/", index_page)
     if (dist / "assets").is_dir():
         app.router.add_static("/assets", dist / "assets")
-    for extra in ("favicon.svg", "favicon.ico"):
-        if (dist / extra).exists():
-            async def static_file(request, f=dist / extra):
-                return web.FileResponse(f)
-            app.router.add_get(f"/{extra}", static_file)
+    # Top-level files from web/public (favicon, logo), fixed when the server starts.
+    if dist.is_dir():
+        for path in dist.iterdir():
+            if path.is_file() and path.name != "index.html":
+                async def static_file(request, f=path):
+                    return web.FileResponse(f, headers={"Cache-Control": "max-age=3600"})
+                app.router.add_get(f"/{path.name}", static_file)
 
 
 def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_getter: Callable,
@@ -557,6 +581,7 @@ def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_gette
     app.router.add_get("/api/guilds/{guild_id}/ws", events)
     app.router.add_get("/api/guilds/{guild_id}/history", history)
     app.router.add_get("/api/guilds/{guild_id}/stats", stats)
+    app.router.add_post("/api/guilds/{guild_id}/history/{entry_id}/like", like_history)
     app.router.add_post("/api/guilds/{guild_id}/{action}", action)
     _static_routes(app, dist)
 

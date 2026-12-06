@@ -221,7 +221,8 @@ async def test_snapshot_reports_access(env):
     data = await (await env.client.get(f"/api/guilds/{env.guild.id}", headers=env.cookies)).json()
     assert data["can_control"] and not data["can_start"]
     assert data["now_playing"]["requester"] == "Alice" and data["now_playing"]["position"] == 5.0
-    assert data["queue"] == [{"query": "next song", "is_url": False, "speed": 1.25, "requester": "Alice"}]
+    assert data["queue"] == [{"query": "next song", "is_url": False, "speed": 1.25, "requester": "Alice",
+                              "requester_avatar": None}]
 
 
 async def test_play_when_idle_joins_the_users_channel(env):
@@ -398,3 +399,38 @@ async def test_stats(env):
     mine = await (await env.client.get(f"{url}?timeframe=week&mine=1", headers=env.cookies)).json()
     assert mine["summary"]["plays"] == 3 and mine["top_listeners"] == []
     assert (await env.client.get(f"{url}?timeframe=today", headers=env.cookies)).status == 400
+
+
+async def test_history_like_toggles(env):
+    await seed(env)
+    url = f"/api/guilds/{env.guild.id}/history"
+    items = (await (await env.client.get(url, headers=env.cookies)).json())["items"]
+    song0 = next(i for i in items if i["title"] == "Song 0")
+    assert song0["liked"] is False  # Bob liked it, not Alice
+    like = f"{url}/{song0['id']}/like"
+    resp = await env.client.post(like, headers={**env.cookies, **CSRF})
+    assert (await resp.json())["liked"] is True
+    items = (await (await env.client.get(url, headers=env.cookies)).json())["items"]
+    assert next(i for i in items if i["title"] == "Song 0")["liked"] is True
+    stats = await (await env.client.get(f"/api/guilds/{env.guild.id}/stats?timeframe=all", headers=env.cookies)).json()
+    assert stats["summary"]["likes"] == 2
+    resp = await env.client.post(like, headers={**env.cookies, **CSRF})
+    assert (await resp.json())["liked"] is False
+    stats = await (await env.client.get(f"/api/guilds/{env.guild.id}/stats?timeframe=all", headers=env.cookies)).json()
+    assert stats["summary"]["likes"] == 1  # Bob's like stays
+    assert (await env.client.post(f"{url}/99999/like", headers={**env.cookies, **CSRF})).status == 404
+    assert (await env.client.post(like, headers=env.cookies)).status == 403  # no CSRF header
+
+
+async def test_serves_built_files(bot, tmp_path):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>x</title>")
+    (dist / "yobot.png").write_bytes(b"png")
+    (dist / "assets" / "app.js").write_text("js")
+    app = web_server.create_app(bot, DiscordOAuth(lambda: 1, "s", PUBLIC), SessionStore(), lambda: None, dist)
+    async with TestClient(TestServer(app)) as client:
+        assert "<title>x</title>" in await (await client.get("/")).text()
+        assert await (await client.get("/yobot.png")).read() == b"png"
+        assert await (await client.get("/assets/app.js")).text() == "js"
+        assert (await client.get("/index.html")).status == 404
