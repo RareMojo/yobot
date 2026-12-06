@@ -1,0 +1,37 @@
+import type { Action, Guild, User } from "./types";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, { credentials: "same-origin", ...init });
+  let data: unknown = null;
+  try {
+    data = await resp.json();
+  } catch {
+    // non-JSON (e.g. a proxy error page)
+  }
+  if (!resp.ok) {
+    const message = (data as { error?: string } | null)?.error ?? `Request failed (${resp.status})`;
+    throw new ApiError(resp.status, message);
+  }
+  return data as T;
+}
+
+// The custom header can't be sent cross-site without CORS, which the server never allows.
+const POST_HEADERS = { "Content-Type": "application/json", "X-Requested-With": "yobot" };
+
+export const api = {
+  me: () => request<{ user: User }>("/api/me").then((r) => r.user),
+  guilds: () => request<{ guilds: Guild[] }>("/api/guilds").then((r) => r.guilds),
+  logout: () => request("/auth/logout", { method: "POST", headers: POST_HEADERS }),
+  action: (guildId: string, action: Action, body?: object) =>
+    request<{ ok: true; [key: string]: unknown }>(`/api/guilds/${guildId}/${action}`, {
+      method: "POST",
+      headers: POST_HEADERS,
+      body: JSON.stringify(body ?? {}),
+    }),
+};
