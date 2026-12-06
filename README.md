@@ -29,6 +29,7 @@ You can even try to create your own extensions without touching <i>ANY</i> of th
 | **Core** | `/helpyobot`, `/prune`, `/commandstats`, `/chickensandwich` |
 | **Music** | `/play`, `/slowplay`, `/fastplay`, `/replay`, `/stop`, `/skip`, `/queue`, `/clear`, `/volume`, `/musicstats` |
 | **Quotes** | `/quote`, `/getquote`, `/addquote`, `/delquote`, `/listquotes` |
+| **Web** | Optional music web UI in the browser (see [Music web UI](#music-web-ui)) |
 
 The music player is controlled with reaction buttons on the "Now Playing" message: ⏮️ replay, ▶️ resume, ⏸️ pause, ⏹️ stop, ⏭️ skip, 🐢 slower, 🐇 faster, ❤️ like.
 
@@ -120,7 +121,11 @@ Settings live in `configs/config.json`. This file is gitignored.
     "max_media_duration": 3600,
     "media_volume": 10,
     "music_channel_ids": [123456789012345678],
-    "guild_whitelist": [123456789012345678]
+    "guild_whitelist": [123456789012345678],
+    "web_enabled": false,
+    "web_host": "127.0.0.1",
+    "web_port": 8080,
+    "web_public_url": "http://localhost:8080"
 }
 ```
 
@@ -134,11 +139,34 @@ Settings live in `configs/config.json`. This file is gitignored.
 | `media_volume` | Default volume, 0–100 (also set by `/volume`) |
 | `music_channel_ids` | Text channels where music commands are allowed |
 | `guild_whitelist` | Servers the bot may stay in. It leaves any other server it is added to |
+| `web_enabled` | Run the music web UI (also needs `DISCORD_CLIENT_SECRET` in `.env`) |
+| `web_host`, `web_port` | Where the web UI listens. Keep `127.0.0.1` and let a tunnel reach it |
+| `web_public_url` | The address people open, e.g. `https://music.example.com`. Login redirects go to `<web_public_url>/auth/callback` |
 
 To get IDs, turn on **Developer Mode** in Discord (Settings → Advanced), then right-click a user, server, or channel and choose **Copy ID**.
 
 ### YouTube cookies (optional)
 If YouTube blocks requests ("Sign in to confirm you're not a bot"), export your YouTube cookies in Netscape format to `configs/cookies.txt`. The bot uses the file automatically when it exists, and it is gitignored. Cookies from a YouTube Premium account also skip the wait for pre-roll ads, so songs start faster.
+
+## Music web UI
+
+A web page that shows what's playing and the queue in each server, with the same controls as the player buttons: request (with speed), pause/resume, skip, stop, replay, like, 🐢/🐇 and volume. It updates live, and stays in sync with the buttons and commands in Discord.
+
+**Who can do what**
+- You log in with your Discord account and see the servers you share with the bot.
+- Only people **in the bot's voice channel** can use the controls; everyone else can watch.
+- When the bot isn't in voice, anyone **in a voice channel** can request a song, and the bot joins **their** channel (like `/play`). The player message goes to the first configured music channel.
+
+**Set it up**
+1. In the [Developer Portal](https://discord.com/developers/applications), open your application → **OAuth2**:
+   - copy the **Client Secret** and add it to `.env` as `DISCORD_CLIENT_SECRET=...`,
+   - under **Redirects**, add `<web_public_url>/auth/callback` (for a first local test: `http://localhost:8080/auth/callback`).
+2. In `configs/config.json` set `"web_enabled": true` and `web_public_url` (see the table above), then restart the bot. The log shows `Web UI listening on ...`.
+3. Open `web_public_url` and log in.
+
+**Reaching it from the internet:** keep `web_host` at `127.0.0.1` and run a tunnel that gives you a fixed HTTPS address pointing at `http://localhost:8080`, for example a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on your own domain or an [ngrok](https://ngrok.com/) static domain. Set `web_public_url` to that `https://` address and register its `/auth/callback` redirect. Don't open the port on your router directly: the tunnel provides HTTPS, and login cookies are only marked secure on an `https://` URL.
+
+Sessions are kept in memory, so restarting the bot logs everyone out. The built page (`web/dist`) is committed, so running the bot doesn't need Node.js.
 
 <br>
 
@@ -184,6 +212,8 @@ When a discord.py release supports `davey` 0.2:
 | `utils/charts.py` | Stats charts, rendered in a worker process so playback never stutters |
 | `utils/config.py`, `utils/discord_helpers.py` | Config schema and updates; embeds, formatting, joining voice |
 | `utils/terminal_cmds.py` | Console commands (one table, `COMMANDS`) |
+| `cogs/Web/` | Web UI server (aiohttp on the bot's event loop): Discord login (`auth.py`), REST + WebSocket API and access rules (`web_server.py`), start/stop (`web_cog.py`) |
+| `web/` | The React + TypeScript frontend (Vite). `web/dist` is the built page the bot serves |
 
 ### Tests
 ```powershell
@@ -191,6 +221,15 @@ venv\Scripts\python -m pip install -r requirements-dev.txt
 venv\Scripts\python -m pytest
 ```
 The tests use fakes instead of Discord. Tests marked `slow` play real audio through FFmpeg (no network needed) to check timing; skip them with `-m "not slow"`.
+
+### Web frontend
+Needs [Node.js](https://nodejs.org/) LTS. After changing anything in `web/src`, rebuild and commit `web/dist`:
+```powershell
+cd web
+npm install
+npm run build
+```
+`npm run dev` serves the page with live reload on http://localhost:5173 and forwards `/api` and `/auth` to the bot on port 8080 (log in through the bot's own address first, since the login redirect goes to `web_public_url`).
 
 <br>
 
