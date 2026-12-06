@@ -86,7 +86,7 @@ Create a file named `.env` in the project folder:
 ```
 DISCORD_TOKEN=your_bot_token
 ```
-`start.bat` creates a placeholder `.env` on the first run if one is missing. Only `DISCORD_TOKEN` is used.
+`start.bat` creates a placeholder `.env` on the first run if one is missing. `DISCORD_TOKEN` is the only required value; the optional web UI also reads `DISCORD_CLIENT_SECRET` (see [Music web UI](#music-web-ui)).
 
 ### 4. First launch
 Run `start.bat`. It will:
@@ -150,9 +150,18 @@ If YouTube blocks requests ("Sign in to confirm you're not a bot"), export your 
 
 ## Music web UI
 
-A web page that shows what's playing and the queue in each server, with the same controls as the player buttons: request (with speed), pause/resume, skip, stop, replay, like, 🐢/🐇 and volume. It updates live, and stays in sync with the buttons and commands in Discord.
+A web page for the music player in each server. It updates live and stays in sync with the buttons and commands in Discord, and it works on phones too.
 
-Below the player is the server's **play history** (every song ever requested, newest first, loading more as you scroll, with who asked for it). Each song has **Play again** (at the speed it was played), **Normal speed** for songs that were played slow or fast, and a **like** button; anyone in the server can like songs from the history, and pressing it again takes the like back. A **Stats** tab shows (songs played, listening time, likes and skips; most played, top listeners, most liked and most skipped; and a day-by-hour chart of when the server listens, in your time zone), for the last 7 days, 30 days, year or all time, for everyone or just you (the history can also be limited to just you). Anyone who can see the server's player can see its history and stats.
+- **Player:** the current song with its artwork, requester, progress and speed, plus the same controls as the player buttons: pause/resume, skip, stop, replay, like, 🐢/🐇 and volume.
+- **Request a song:** search or paste a URL, and pick slow, normal or fast.
+- **Queue:** what's coming up and who asked for it.
+- **Play history:** every song ever requested, newest first, grouped by day, loading more as you scroll. Filter it to just your requests. Each song has small icon buttons (on desktop they appear when you point at the row):
+  - ▶ plays it again at the speed it was played,
+  - **1×** plays it again at normal speed (on songs that were played slow or fast),
+  - ♡ likes it; press again to take the like back. A liked heart stays visible.
+- **Stats tab:** songs played, listening time, different songs, listeners, likes and skips; most played, top listeners, most liked and most skipped; and a day-by-hour chart of when the server listens, in your time zone. For the last 7 days, 30 days, year or all time, and for everyone or just you.
+
+Anyone who can see a server's player can see its history and stats, and like songs from the history.
 
 **Who can do what**
 - You log in with your Discord account and see the servers you share with the bot.
