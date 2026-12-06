@@ -47,3 +47,15 @@ export function formatDuration(seconds: number): string {
 export function hourLabel(hour: number): string {
   return new Date(2024, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric" });
 }
+
+/** The YouTube video id in a watch/short/youtu.be URL, if any. */
+export function youtubeId(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/|\/embed\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+export function youtubeThumb(url: string | null | undefined): string | null {
+  const id = youtubeId(url);
+  return id ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : null;
+}

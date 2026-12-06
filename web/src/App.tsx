@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
+import { ChartColumn, CircleAlert, Headphones, Heart, History as HistoryIcon, LogOut, Radio, WifiOff } from "lucide-react";
 import { api, ApiError } from "./api";
 import type { Action, Guild, User } from "./types";
 import { useGuildState } from "./useGuildState";
-import { NowPlaying } from "./components/NowPlaying";
-import { Controls } from "./components/Controls";
+import { Player } from "./components/Player";
 import { RequestForm } from "./components/RequestForm";
 import { QueueList } from "./components/QueueList";
 import { History } from "./components/History";
 import { StatsView } from "./components/StatsView";
+import { Avatar } from "./components/common";
 
 const GUILD_KEY = "yobot.guild";
-const TABS = [["player", "Player"], ["stats", "Stats"]] as const;
+const TABS = [["player", "Player", Radio], ["stats", "Stats", ChartColumn]] as const;
 type Tab = (typeof TABS)[number][0];
 
 function tabFromHash(): Tab {
@@ -18,7 +19,7 @@ function tabFromHash(): Tab {
   return TABS.some(([id]) => id === hash) ? (hash as Tab) : "player";
 }
 
-/** The open tab lives in the URL hash, so Back and bookmarks work. */
+/** The open tab lives in the URL hash, so bookmarks and reloads keep it. */
 function useTab(): [Tab, (tab: Tab) => void] {
   const [tab, setTab] = useState<Tab>(tabFromHash);
   useEffect(() => {
@@ -26,7 +27,11 @@ function useTab(): [Tab, (tab: Tab) => void] {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  return [tab, (next) => { location.hash = next === "player" ? "" : next; setTab(next); }];
+  return [tab, (next) => {
+    history.replaceState(null, "", next === "player" ? location.pathname : `#${next}`);
+    setTab(next);
+    window.scrollTo({ top: 0 });
+  }];
 }
 
 export default function App() {
@@ -74,64 +79,80 @@ export default function App() {
     setGuildId(id);
   };
 
-  if (user === undefined) return <div className="center muted">Loading…</div>;
+  if (user === undefined) return <div className="boot"><img src="/yobot.png" alt="" className="boot-logo" /></div>;
   if (user === null) return <Login />;
 
   const state = live.state;
+  const guild = guilds.find((g) => g.id === guildId);
   return (
-    <div className="app">
+    <div className="shell">
       <header className="topbar">
-        <div className="brand"><img src="/favicon.svg" alt="" width={28} height={28} /> YoBot Music</div>
-        {guilds.length > 1 && (
-          <select value={guildId ?? ""} onChange={(e) => chooseGuild(e.target.value)} aria-label="Server">
-            {guilds.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-          </select>
-        )}
-        {guilds.length === 1 && <span className="guild-name">{guilds[0].name}</span>}
-        <div className="spacer" />
-        {live.connection !== "open" && guildId && <span className="status">Reconnecting…</span>}
-        <div className="user">
-          {user.avatar && <img src={user.avatar} alt="" width={28} height={28} referrerPolicy="no-referrer" />}
-          <span>{user.name}</span>
-          <button type="button" className="link" onClick={() => api.logout().finally(() => setUser(null))}>Log out</button>
+        <div className="topbar-inner">
+          <a className="brand" href="/" onClick={(e) => { e.preventDefault(); setTab("player"); }}>
+            <img src="/yobot.png" alt="" width={34} height={34} />
+            <span>YoBot</span>
+          </a>
+          {guild && (
+            <div className="guild">
+              <Avatar person={{ name: guild.name, avatar: guild.icon }} size={26} />
+              {guilds.length > 1 ? (
+                <select value={guildId ?? ""} onChange={(e) => chooseGuild(e.target.value)} aria-label="Server">
+                  {guilds.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                </select>
+              ) : (
+                <span className="guild-name">{guild.name}</span>
+              )}
+            </div>
+          )}
+          {guildId && (
+            <nav className="tabs" aria-label="Sections">
+              {TABS.map(([id, label, Icon]) => (
+                <button key={id} type="button" className={tab === id ? "active" : ""}
+                        aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
+                  <Icon size={16} aria-hidden="true" /> {label}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className="spacer" />
+          {live.connection === "closed" && guildId && (
+            <span className="offline" title="Lost the connection to YoBot; retrying"><WifiOff size={16} /> Reconnecting</span>
+          )}
+          <div className="me">
+            <Avatar person={user} size={30} />
+            <span className="me-name">{user.name}</span>
+            <button type="button" className="icon-btn small" title="Log out" aria-label="Log out"
+                    onClick={() => api.logout().finally(() => setUser(null))}>
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </header>
 
-      {guildId && (
-        <nav className="tabs" aria-label="Sections">
-          {TABS.map(([id, label]) => (
-            <button key={id} type="button" className={tab === id ? "active" : ""}
-                    aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
-
-      <main>
+      <main className="content">
         {!guildId ? (
-          <p className="center muted">You aren't in any server with YoBot.</p>
+          <div className="panel"><p className="muted">You aren't in any server with YoBot.</p></div>
         ) : tab === "stats" ? (
           <StatsView guildId={guildId} />
         ) : !state ? (
-          <p className="center muted">Connecting…</p>
+          <div className="player skeleton-player" aria-busy="true" />
         ) : (
           <>
-            <NowPlaying info={state.now_playing} loading={state.loading} receivedAt={live.receivedAt} />
-            <Controls state={state} act={act} />
-            {!state.can_control && state.bot_channel && (
-              <p className="notice">Join 🔊 {state.bot_channel.name} in Discord to use the controls.</p>
-            )}
+            <Player state={state} receivedAt={live.receivedAt} act={act} />
             <div className="columns">
               <RequestForm state={state} act={act} />
               <QueueList state={state} act={act} />
             </div>
-            <History guildId={guildId} state={state} act={act} />
+            <History guildId={guildId} state={state} act={act} onError={setToast} />
           </>
         )}
       </main>
 
-      {toast && <div className="toast" role="alert" onClick={() => setToast(null)}>{toast}</div>}
+      {toast && (
+        <div className="toast" role="alert" onClick={() => setToast(null)}>
+          <CircleAlert size={18} aria-hidden="true" /> <span>{toast}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -139,11 +160,17 @@ export default function App() {
 function Login() {
   return (
     <div className="login">
-      <div className="card login-card">
-        <img src="/favicon.svg" alt="" width={56} height={56} />
-        <h1>YoBot Music</h1>
-        <p className="muted">See what's playing and control the music from your browser. Log in with the Discord account you use in the server.</p>
-        <a className="primary button" href="/auth/login">Log in with Discord</a>
+      <div className="login-card">
+        <img src="/yobot.png" alt="" className="login-logo" />
+        <h1>YoBot</h1>
+        <p className="login-lead">Your server's music, in the browser.</p>
+        <ul className="login-points">
+          <li><Headphones size={18} aria-hidden="true" /> See what's playing and control it from your voice channel</li>
+          <li><HistoryIcon size={18} aria-hidden="true" /> Replay anything from the server's history</li>
+          <li><Heart size={18} aria-hidden="true" /> Like songs and see what everyone listens to</li>
+        </ul>
+        <a className="btn primary large" href="/auth/login">Log in with Discord</a>
+        <p className="login-fine">YoBot only sees your Discord name and avatar.</p>
       </div>
     </div>
   );

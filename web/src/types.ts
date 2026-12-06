@@ -24,6 +24,7 @@ export interface NowPlaying {
   speed: number;
   paused: boolean;
   requester: string | null;
+  requester_avatar: string | null;
 }
 
 export interface QueueEntry {
@@ -31,6 +32,7 @@ export interface QueueEntry {
   is_url: boolean;
   speed: number;
   requester: string | null;
+  requester_avatar: string | null;
 }
 
 export interface PlayerState {
@@ -66,6 +68,7 @@ export interface HistoryItem {
   speed: number;
   duration: number | null;
   played_at: string | null;
+  liked: boolean;
   requester: Person;
 }
 

@@ -34,6 +34,11 @@ export const api = {
     if (before !== undefined) params.set("before", String(before));
     return request<HistoryPage>(`/api/guilds/${guildId}/history?${params}`);
   },
+  likeHistory: (guildId: string, entryId: number) =>
+    request<{ ok: true; liked: boolean }>(`/api/guilds/${guildId}/history/${entryId}/like`, {
+      method: "POST",
+      headers: POST_HEADERS,
+    }),
   stats: (guildId: string, timeframe: Timeframe, mine: boolean) =>
     request<Stats>(`/api/guilds/${guildId}/stats?timeframe=${timeframe}${mine ? "&mine=1" : ""}`),
   action: (guildId: string, action: Action, body?: object) =>

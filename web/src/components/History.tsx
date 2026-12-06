@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Heart, History as HistoryIcon, Play } from "lucide-react";
 import { api } from "../api";
 import type { Action, HistoryItem, PlayerState } from "../types";
-import { dayHeading, formatTime, speedLabel, timeOfDay } from "../format";
-import { Avatar, Toggle } from "./common";
+import { dayHeading, formatTime, SPEED_NAMES, timeOfDay, youtubeThumb } from "../format";
+import { Avatar, Empty, Thumb, Toggle } from "./common";
 
 interface Props {
   guildId: string;
   state: PlayerState | null;
   act: (action: Action, body?: object) => Promise<boolean>;
+  onError: (message: string) => void;
 }
 
-export function History({ guildId, state, act }: Props) {
+export function History({ guildId, state, act, onError }: Props) {
   const [mine, setMine] = useState(false);
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [more, setMore] = useState(false);
@@ -27,7 +29,7 @@ export function History({ guildId, state, act }: Props) {
       const page = await api.history(guildId, mine, before);
       if (gen !== generation.current) return;
       setItems((prev) => (before === undefined ? page.items : [...prev, ...page.items]));
-      if (before === undefined || page.items.length) setMore(page.more);
+      setMore(page.more);
       setError(null);
     } catch (e) {
       if (gen === generation.current) setError(e instanceof Error ? e.message : "Couldn't load the history.");
@@ -65,51 +67,83 @@ export function History({ guildId, state, act }: Props) {
     return () => observer.disconnect();
   }, [more, loading, error, lastId, load]);
 
+  // A like applies to the song, so every row of that song changes together.
+  const toggleLike = async (item: HistoryItem) => {
+    const flip = (liked: boolean) =>
+      setItems((prev) => prev.map((i) => (i.url === item.url ? { ...i, liked } : i)));
+    flip(!item.liked);
+    try {
+      flip((await api.likeHistory(guildId, item.id)).liked);
+    } catch (e) {
+      flip(item.liked);
+      onError(e instanceof Error ? e.message : "Couldn't save the like.");
+    }
+  };
+
   const canPlay = !!state && (state.can_control || state.can_start) && state.has_music_channel;
-  const playAgain = (item: HistoryItem) => act("play", { query: item.url, speed: item.speed });
+  const playTip = canPlay ? undefined : "Join a voice channel (or the bot's) to request songs";
 
   let lastDay = "";
   return (
-    <section className="card history">
-      <div className="section-head">
-        <h3>Play history</h3>
+    <section className="panel history">
+      <div className="panel-head">
+        <h2>Play history</h2>
         <Toggle value={mine} onChange={setMine} options={[[false, "Everyone"], [true, "Just me"]]} label="Whose plays" />
       </div>
       {error && <p className="error">{error}</p>}
-      {!error && !loading && items.length === 0 && <p className="muted">Nothing has been played yet.</p>}
-      <ul className="history-list">
+      {!error && !loading && items.length === 0 && (
+        <Empty icon={<HistoryIcon size={22} />} title={mine ? "You haven't requested anything yet" : "Nothing has been played yet"} />
+      )}
+      <ul className="rows history-rows">
         {items.map((item) => {
           const day = item.played_at ? dayHeading(item.played_at) : "";
           const heading = day !== lastDay ? day : null;
           lastDay = day;
           return (
             <li key={item.id}>
-              {heading && <h4 className="day">{heading}</h4>}
-              <div className="history-row">
-                <span className="when muted">{item.played_at ? timeOfDay(item.played_at) : ""}</span>
-                <div className="what">
-                  <a href={item.url} target="_blank" rel="noreferrer noopener" className="h-title">{item.title}</a>
-                  <span className="muted h-meta">
-                    <Avatar person={item.requester} size={18} />
-                    {item.requester.name}
-                    {item.duration ? ` · ${formatTime(item.duration)}` : ""}
-                    {item.speed !== 1 && <span className="badge">{speedLabel(item.speed)}</span>}
+              {heading && <h3 className="day">{heading}</h3>}
+              <div className="row">
+                <Thumb src={youtubeThumb(item.url)} />
+                <div className="row-main">
+                  <a className="row-title" href={item.url} target="_blank" rel="noreferrer noopener" title={item.title}>{item.title}</a>
+                  <span className="row-meta">
+                    <Avatar person={item.requester} size={16} />
+                    <span className="row-who">{item.requester.name}</span>
+                    <span className="dot" aria-hidden="true" />
+                    <span className="nowrap">{item.played_at ? timeOfDay(item.played_at) : ""}</span>
+                    {item.duration ? <><span className="dot" aria-hidden="true" /><span className="nowrap">{formatTime(item.duration)}</span></> : null}
+                    {item.speed !== 1 && <span className="chip small accent">{SPEED_NAMES[item.speed]} {item.speed}×</span>}
                   </span>
                 </div>
-                <button type="button" className="ghost" disabled={!canPlay} onClick={() => playAgain(item)}
-                        title={canPlay ? "Add to the queue at the same speed" : "Join a voice channel (or the bot's) to request songs"}>
-                  Play again
-                </button>
+                <div className="row-actions">
+                  {/* The 1× slot is kept on every row (hidden at normal speed) so the buttons line up. */}
+                  <button type="button" className={`act speed${item.speed === 1 ? " slot" : ""}`}
+                          disabled={!canPlay || item.speed === 1} aria-hidden={item.speed === 1} tabIndex={item.speed === 1 ? -1 : undefined}
+                          title={playTip ?? "Play again at normal speed"} aria-label="Play again at normal speed"
+                          onClick={() => act("play", { query: item.url, speed: 1 })}>
+                    1×
+                  </button>
+                  <button type="button" className="act" disabled={!canPlay}
+                          title={playTip ?? `Play again${item.speed !== 1 ? ` at ${item.speed}×` : ""}`} aria-label="Play again"
+                          onClick={() => act("play", { query: item.url, speed: item.speed })}>
+                    <Play size={15} fill="currentColor" />
+                  </button>
+                  <button type="button" className={`act like${item.liked ? " on" : ""}`} aria-pressed={item.liked}
+                          title={item.liked ? "Unlike" : "Like"} aria-label={item.liked ? "Unlike" : "Like"}
+                          onClick={() => toggleLike(item)}>
+                    <Heart size={15} fill={item.liked ? "currentColor" : "none"} />
+                  </button>
+                </div>
               </div>
             </li>
           );
         })}
       </ul>
       <div ref={sentinel} aria-hidden="true" />
-      {loading && <p className="muted center-small">Loading…</p>}
-      {!loading && !more && items.length > 0 && <p className="muted center-small">That's everything.</p>}
+      {loading && <p className="muted list-end">Loading…</p>}
+      {!loading && !more && items.length > 0 && <p className="muted list-end">That's everything.</p>}
       {error && more && (
-        <button type="button" className="ghost load-more" onClick={() => load(lastId)}>Try again</button>
+        <button type="button" className="btn ghost small list-end" onClick={() => load(lastId)}>Try again</button>
       )}
     </section>
   );
