@@ -6,14 +6,35 @@ import { NowPlaying } from "./components/NowPlaying";
 import { Controls } from "./components/Controls";
 import { RequestForm } from "./components/RequestForm";
 import { QueueList } from "./components/QueueList";
+import { History } from "./components/History";
+import { StatsView } from "./components/StatsView";
 
 const GUILD_KEY = "yobot.guild";
+const TABS = [["player", "Player"], ["stats", "Stats"]] as const;
+type Tab = (typeof TABS)[number][0];
+
+function tabFromHash(): Tab {
+  const hash = location.hash.slice(1);
+  return TABS.some(([id]) => id === hash) ? (hash as Tab) : "player";
+}
+
+/** The open tab lives in the URL hash, so Back and bookmarks work. */
+function useTab(): [Tab, (tab: Tab) => void] {
+  const [tab, setTab] = useState<Tab>(tabFromHash);
+  useEffect(() => {
+    const onHash = () => setTab(tabFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return [tab, (next) => { location.hash = next === "player" ? "" : next; setTab(next); }];
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [guilds, setGuilds] = useState<Guild[]>([]);
   const [guildId, setGuildId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [tab, setTab] = useTab();
 
   useEffect(() => {
     api.me()
@@ -76,9 +97,22 @@ export default function App() {
         </div>
       </header>
 
+      {guildId && (
+        <nav className="tabs" aria-label="Sections">
+          {TABS.map(([id, label]) => (
+            <button key={id} type="button" className={tab === id ? "active" : ""}
+                    aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+
       <main>
         {!guildId ? (
           <p className="center muted">You aren't in any server with YoBot.</p>
+        ) : tab === "stats" ? (
+          <StatsView guildId={guildId} />
         ) : !state ? (
           <p className="center muted">Connecting…</p>
         ) : (
@@ -92,6 +126,7 @@ export default function App() {
               <RequestForm state={state} act={act} />
               <QueueList state={state} act={act} />
             </div>
+            <History guildId={guildId} state={state} act={act} />
           </>
         )}
       </main>

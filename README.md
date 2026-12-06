@@ -152,6 +152,8 @@ If YouTube blocks requests ("Sign in to confirm you're not a bot"), export your 
 
 A web page that shows what's playing and the queue in each server, with the same controls as the player buttons: request (with speed), pause/resume, skip, stop, replay, like, 🐢/🐇 and volume. It updates live, and stays in sync with the buttons and commands in Discord.
 
+Below the player is the server's **play history** (every song ever requested, newest first, loading more as you scroll, with who asked for it and a **Play again** button that queues it at the same speed). A **Stats** tab shows (songs played, listening time, likes and skips; most played, top listeners, most liked and most skipped; and a day-by-hour chart of when the server listens, in your time zone), for the last 7 days, 30 days, year or all time, for everyone or just you (the history can also be limited to just you). Anyone who can see the server's player can see its history and stats.
+
 **Who can do what**
 - You log in with your Discord account and see the servers you share with the bot.
 - Only people **in the bot's voice channel** can use the controls; everyone else can watch.

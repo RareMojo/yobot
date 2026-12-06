@@ -1,4 +1,4 @@
-import type { Action, Guild, User } from "./types";
+import type { Action, Guild, HistoryPage, Stats, Timeframe, User } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -28,6 +28,14 @@ export const api = {
   me: () => request<{ user: User }>("/api/me").then((r) => r.user),
   guilds: () => request<{ guilds: Guild[] }>("/api/guilds").then((r) => r.guilds),
   logout: () => request("/auth/logout", { method: "POST", headers: POST_HEADERS }),
+  history: (guildId: string, mine: boolean, before?: number) => {
+    const params = new URLSearchParams();
+    if (mine) params.set("mine", "1");
+    if (before !== undefined) params.set("before", String(before));
+    return request<HistoryPage>(`/api/guilds/${guildId}/history?${params}`);
+  },
+  stats: (guildId: string, timeframe: Timeframe, mine: boolean) =>
+    request<Stats>(`/api/guilds/${guildId}/stats?timeframe=${timeframe}${mine ? "&mine=1" : ""}`),
   action: (guildId: string, action: Action, body?: object) =>
     request<{ ok: true; [key: string]: unknown }>(`/api/guilds/${guildId}/${action}`, {
       method: "POST",

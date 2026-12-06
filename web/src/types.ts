@@ -52,3 +52,50 @@ export interface PlayerState {
 export type Action =
   | "play" | "pause" | "resume" | "skip" | "stop" | "clear"
   | "replay" | "like" | "volume" | "speed";
+
+export interface Person {
+  id: string | null;
+  name: string;
+  avatar: string | null;
+}
+
+export interface HistoryItem {
+  id: number;
+  title: string;
+  url: string;
+  speed: number;
+  duration: number | null;
+  played_at: string | null;
+  requester: Person;
+}
+
+export interface HistoryPage {
+  items: HistoryItem[];
+  more: boolean;
+}
+
+export type Timeframe = "week" | "month" | "year" | "all";
+
+export interface SongCount {
+  title: string;
+  url: string;
+  count: number;
+}
+
+export interface Stats {
+  timeframe: Timeframe;
+  summary: {
+    plays: number;
+    listening_seconds: number;
+    songs: number;
+    listeners: number;
+    likes: number;
+    skips: number;
+  };
+  top_songs: SongCount[];
+  most_liked: SongCount[];
+  most_skipped: SongCount[];
+  top_listeners: (Person & { count: number; listening_seconds: number })[];
+  /** [day of week (0 = Sunday), hour, count] in UTC */
+  activity_utc: [number, number, number][];
+}

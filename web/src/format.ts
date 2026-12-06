@@ -12,3 +12,38 @@ export const SPEED_NAMES: Record<number, string> = { 0.75: "Slow", 1: "Normal", 
 export function speedLabel(speed: number): string {
   return `${SPEED_NAMES[speed] ?? speed} ${speed}×`;
 }
+
+const DAY_MS = 24 * 3600 * 1000;
+
+function startOfDay(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** "Today", "Yesterday", "Friday" (this week) or "Mar 3, 2025", in local time. */
+export function dayHeading(iso: string): string {
+  const d = new Date(iso);
+  const days = Math.round((startOfDay(new Date()) - startOfDay(d)) / DAY_MS);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: "long" });
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+export function timeOfDay(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** Listening time as "3d 4h", "5h 12m" or "42m". */
+export function formatDuration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  const d = Math.floor(minutes / 1440);
+  const h = Math.floor((minutes % 1440) / 60);
+  const m = minutes % 60;
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+export function hourLabel(hour: number): string {
+  return new Date(2024, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric" });
+}
