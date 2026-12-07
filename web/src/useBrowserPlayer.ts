@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
+import { parseSession, serializeSession, sessionKey } from "./browserSession";
 import type { Action, NowPlaying, PlayerState, QueueEntry, SongInfo, User } from "./types";
 
 const VOLUME_KEY = "yobot.browserVolume";
@@ -29,7 +30,11 @@ function positionOf(audio: HTMLAudioElement, offset: number): number {
   return offset + (Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
 }
 
-interface Current { song: SongInfo; speed: number; offset: number }
+interface Current {
+  song: SongInfo; speed: number; offset: number;
+  /** Restored from the queue after a reload: not started (or recorded) yet. */
+  fresh?: boolean;
+}
 interface Queued { song: SongInfo; speed: number }
 
 export interface BrowserPlayer {
@@ -41,10 +46,20 @@ export interface BrowserPlayer {
   pause: () => void;
 }
 
+/** localStorage, which may be full or turned off: then the session just isn't kept. */
+function storage<T>(fn: () => T): T | null {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The browser's own player: songs are looked up and streamed as MP3 by the bot, played
  * by an <audio> element here. Each song started from the beginning is recorded as a
- * "web" play in the server's history.
+ * "web" play in the server's history. The song, its position and speed and the queue are
+ * kept in localStorage per user and server, and come back paused after a page reload.
  */
 export function useBrowserPlayer(guildId: string | null, user: User, onError: (m: string) => void): BrowserPlayer {
   const audio = useMemo(makeAudio, []);
@@ -62,6 +77,13 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
   const entryRef = useRef<{ song: SongInfo; id: number } | null>(null);  // history entry, for likes
   const errorRef = useRef(onError);
   errorRef.current = onError;
+  const saveKeyRef = useRef<string | null>(null);  // where this server's session is saved
+  // Only a tab the player was used in saves, so an idle or older tab of the page can't
+  // overwrite (or, empty, delete) the session another tab is playing.
+  const ownsRef = useRef(false);
+  // Set while the page unloads: the cut-off stream can then fire "error" or "ended",
+  // which must not skip songs (and save the shorter queue) on the way out.
+  const leavingRef = useRef(false);
   const setCurrent = (c: Current | null) => { currentRef.current = c; setCurrentState(c); };
   const setQueue = (q: Queued[]) => { queueRef.current = q; setQueueState(q); };
 
@@ -101,16 +123,44 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
     setBuffering(false);
   }, [audio]);
 
+  /** Saves the session as it is right now (refs, so it can run from any event). */
+  const save = useCallback(() => {
+    const key = saveKeyRef.current;
+    if (!key || !ownsRef.current || leavingRef.current) return;
+    const c = currentRef.current;
+    const entry = entryRef.current;
+    const json = serializeSession({
+      current: c && {
+        song: c.song, speed: c.speed,
+        position: audio.getAttribute("src") ? positionOf(audio, c.offset) : c.offset,
+        entryId: entry && entry.song === c.song ? entry.id : null,
+      },
+      queue: queueRef.current,
+    });
+    storage(() => (json ? localStorage.setItem(key, json) : localStorage.removeItem(key)));
+  }, [audio]);
+
+  /** Records a web play; songs restored from an earlier visit may need looking up again first. */
+  const record = useCallback(async (gid: string, song: SongInfo, speed: number) => {
+    try {
+      return await api.recordWebPlay(gid, song.url, speed);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 409)) throw e;
+      await api.findSong(gid, song.url);  // the bot forgot the lookup (it keeps them 30 minutes)
+      return await api.recordWebPlay(gid, song.url, speed);
+    }
+  }, []);
+
   const start = useCallback(async (song: SongInfo, speed: number) => {
     if (!guildId) return;
     // Recorded first, so the history (which refreshes when the song changes) already has it.
-    const entry = await api.recordWebPlay(guildId, song.url, speed).catch(() => null);  // plays regardless
+    const entry = await record(guildId, song, speed).catch(() => null);  // plays regardless
     const c = { song, speed, offset: 0 };
     setCurrent(c);
     entryRef.current = entry && { song, id: entry.id };
     setPaused(false);
     load(c, true);
-  }, [guildId, load]);
+  }, [guildId, load, record]);
 
   const next = useCallback(() => {
     const [first, ...rest] = queueRef.current;
@@ -127,9 +177,9 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
       ["waiting", () => { setBuffering(true); capture(); }],
       ["pause", capture],
       ["ratechange", capture],
-      ["ended", () => nextRef.current()],
+      ["ended", () => { if (!leavingRef.current) nextRef.current(); }],
       ["error", () => {
-        if (!audio.getAttribute("src")) return;  // stopped on purpose
+        if (!audio.getAttribute("src") || leavingRef.current) return;  // stopped on purpose, or leaving
         errorRef.current("Couldn't play that song in the browser. Skipping it.");
         nextRef.current();
       }],
@@ -142,13 +192,66 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
     };
   }, [audio, capture]);
 
-  // A different server, or leaving the page, ends the session.
-  useEffect(() => () => { setQueue([]); stopAll(); }, [guildId, stopAll]);
+  // Each server has its own session: restore the saved one, paused where it was left
+  // (browsers block autoplay, so the user presses play). Switching servers saves this one.
+  useEffect(() => {
+    if (!guildId) return;
+    const key = sessionKey(user.id, guildId);
+    const raw = storage(() => localStorage.getItem(key));
+    const saved = parseSession(raw);
+    if (raw !== null && !saved) storage(() => localStorage.removeItem(key));  // stale or broken
+    if (saved) {
+      setQueue(saved.queue);
+      const c = saved.current;
+      if (c) {
+        setCurrent({ song: c.song, speed: c.speed, offset: c.position });
+        entryRef.current = c.entryId !== null ? { song: c.song, id: c.entryId } : null;
+      } else {
+        // The song had ended: the next one waits, paused at its start.
+        const [first, ...rest] = saved.queue;
+        setCurrent({ song: first.song, speed: first.speed, offset: 0, fresh: true });
+        setQueue(rest);
+      }
+      setPaused(true);
+      setMark({ position: currentRef.current?.offset ?? 0, at: performance.now() });
+    }
+    saveKeyRef.current = key;
+    ownsRef.current = false;  // until the player is used here
+    return () => {
+      save();
+      saveKeyRef.current = null;
+      setQueue([]);
+      stopAll();
+    };
+  }, [guildId, user.id, save, stopAll]);
+
+  // Saved on every change, every few seconds while playing (mark), and when the page goes away.
+  useEffect(save, [save, current, queue, paused, mark]);
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") save(); };
+    const onLeave = () => {
+      save();
+      leavingRef.current = true;
+    };
+    const onShow = () => { leavingRef.current = false; };  // back from the browser's page cache
+    window.addEventListener("beforeunload", onLeave);
+    window.addEventListener("pagehide", onLeave);
+    window.addEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("beforeunload", onLeave);
+      window.removeEventListener("pagehide", onLeave);
+      window.removeEventListener("pageshow", onShow);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [save]);
 
   const act = useCallback(async (action: Action, args?: object): Promise<boolean> => {
     if (!guildId) return false;
     const body = (args ?? {}) as Record<string, unknown>;
     const c = currentRef.current;
+    if (action !== "volume" && action !== "like") ownsRef.current = true;
+    leavingRef.current = false;  // still here after all (e.g. beforeunload for a download link)
     try {
       switch (action) {
         case "play": {
@@ -170,6 +273,13 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
         case "resume":
           if (!c) return false;
           setPaused(false);
+          if (c.fresh) {
+            // First play of a song restored from the queue: it goes into the history now.
+            setCurrent({ ...c, fresh: false });
+            record(guildId, c.song, c.speed)
+              .then((entry) => { if (currentRef.current?.song === c.song) entryRef.current = { song: c.song, id: entry.id }; })
+              .catch(() => {});
+          }
           if (!audio.getAttribute("src")) load(c, true);
           else play();
           return true;
@@ -221,7 +331,7 @@ export function useBrowserPlayer(guildId: string | null, user: User, onError: (m
       errorRef.current(e instanceof Error ? e.message : "Something went wrong.");
     }
     return false;
-  }, [audio, guildId, load, next, paused, play, setVolume, start, stopAll]);
+  }, [audio, guildId, load, next, paused, play, record, setVolume, start, stopAll]);
 
   const view = useCallback((base: PlayerState): PlayerState => {
     const nowPlaying: NowPlaying | null = current && {

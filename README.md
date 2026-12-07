@@ -154,7 +154,7 @@ A web page for the music player in each server. It updates live and stays in syn
 
 - **Play in: Discord / Browser** (at the top of the player page):
   - **Discord** controls the bot in your voice channel, as described below.
-  - **Browser** is your own player on the page: request songs, queue them, skip, pause, jump around and change speed, all just for you. The bot streams each song to your browser (it downloads and converts it, like it does for Discord). These plays show up in the history and stats with a **Browser** badge.
+  - **Browser** is your own player on the page: request songs, queue them, skip, pause, jump around and change speed, all just for you. The bot streams each song to your browser (it downloads and converts it, like it does for Discord). These plays show up in the history and stats with a **Browser** badge. The song, where you were in it, its speed and your queue are kept in this browser for each server (for up to a week), so reloading or reopening the page brings them back, paused: press play to carry on. **Stop** forgets them.
   - **Listen along to Discord** (in Browser mode, while the bot is playing) plays what the bot is playing in Discord, in step with it, so you can listen without joining voice. Pauses, skips, jumps and speed changes follow the bot; the volume is your own.
   - If you aren't in a voice channel, the page starts in Browser mode (Discord needs you in voice). Otherwise it starts in Discord mode, and you can switch any time.
 
@@ -282,7 +282,7 @@ SD cards wear out, and a big system upgrade can be what finishes one off. Keep a
 venv\Scripts\python -m pip install -r requirements-dev.txt
 venv\Scripts\python -m pytest
 ```
-The tests use fakes instead of Discord. Tests marked `slow` play real audio through FFmpeg (no network needed) to check timing; skip them with `-m "not slow"`.
+The tests use fakes instead of Discord. Tests marked `slow` play real audio through FFmpeg (no network needed) to check timing; skip them with `-m "not slow"`. When Node.js 22.18 or newer is installed, the suite also runs the web page's own tests (`web/tests`); otherwise that test is skipped.
 
 ### Web frontend
 Needs [Node.js](https://nodejs.org/) LTS. After changing anything in `web/src`, rebuild and commit `web/dist`:
@@ -290,8 +290,9 @@ Needs [Node.js](https://nodejs.org/) LTS. After changing anything in `web/src`, 
 cd web
 npm install
 npm run build
+npm test
 ```
-`npm run dev` serves the page with live reload on http://localhost:5173 and forwards `/api` and `/auth` to the bot on port 8080 (log in through the bot's own address first, since the login redirect goes to `web_public_url`).
+`npm test` runs the page's unit tests in `web/tests` with Node's built-in test runner. `npm run dev` serves the page with live reload on http://localhost:5173 and forwards `/api` and `/auth` to the bot on port 8080 (log in through the bot's own address first, since the login redirect goes to `web_public_url`).
 
 <br>
 
