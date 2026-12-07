@@ -5,6 +5,7 @@ keeps writing (the database is in WAL mode); copying the raw file could catch it
 half-written or miss what is still in the -wal file.
 """
 import asyncio
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -72,19 +73,22 @@ def prune_backups(backup_dir: Path, keep: int) -> list[Path]:
     return old
 
 
-async def run_rclone(rclone: str, *args: str, timeout: float = RCLONE_TIMEOUT) -> None:
-    """Runs rclone with `args`; raises BackupError with the end of its output if it fails."""
+async def run_rclone(rclone: str, *args: str, timeout: float = RCLONE_TIMEOUT) -> str:
+    """Runs rclone with `args` and returns what it printed; raises BackupError with the end
+    of its output if it fails."""
     proc = await asyncio.create_subprocess_exec(
-        rclone, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        rclone, *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
         raise BackupError(f"rclone {args[0]} took longer than {timeout:.0f} s.")
     if proc.returncode != 0:
-        tail = out.decode(errors='replace').strip().splitlines()[-3:]
+        tail = (err or out).decode(errors='replace').strip().splitlines()[-3:]
         raise BackupError(f"rclone {args[0]} failed ({proc.returncode}): {' | '.join(tail)}")
+    return out.decode(errors='replace')
 
 
 async def upload(rclone: str, path: Path, remote: str) -> str:
@@ -99,3 +103,58 @@ async def prune_remote(rclone: str, remote: str, keep_days: int) -> None:
     rclone copies from the local file, so it is when the backup was made)."""
     await run_rclone(rclone, 'delete', remote.rstrip('/'), '--min-age', f'{max(1, keep_days)}d',
                      '--include', f'{PREFIX}*Z.db')
+
+
+async def list_remote(rclone: str, remote: str) -> list[dict]:
+    """The backups on the remote: [{name, size, time (ISO, UTC)}], oldest first."""
+    out = await run_rclone(rclone, 'lsjson', remote.rstrip('/'), '--files-only', '--include', f'{PREFIX}*Z.db',
+                           timeout=60)
+    try:
+        entries = json.loads(out or '[]')
+    except ValueError:
+        raise BackupError("rclone lsjson printed something unexpected.")
+    found = [{'name': e['Name'], 'size': e.get('Size', 0),
+              'time': backup_time(Path(e['Name'])).isoformat().replace('+00:00', 'Z')}
+             for e in entries if NAME_RE.match(e.get('Name', ''))]
+    return sorted(found, key=lambda e: e['name'])
+
+
+async def fetch_remote(rclone: str, remote: str, name: str, dest: Path) -> Path:
+    """Downloads backup `name` from the remote to `dest`."""
+    if not NAME_RE.match(name):
+        raise BackupError("That isn't a backup name.")
+    await run_rclone(rclone, 'copyto', f"{remote.rstrip('/')}/{name}", str(dest))
+    return dest
+
+
+async def delete_remote(rclone: str, remote: str, name: str) -> None:
+    if not NAME_RE.match(name):
+        raise BackupError("That isn't a backup name.")
+    await run_rclone(rclone, 'deletefile', f"{remote.rstrip('/')}/{name}", timeout=60)
+
+
+def check_backup(path: Path) -> dict:
+    """Opens a backup read-only, checks it, and counts its rows: {table: count}. Blocking."""
+    try:
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as conn:
+            result = conn.execute('PRAGMA integrity_check;').fetchone()[0]
+            if result != 'ok':
+                raise BackupError(f"The backup failed its integrity check: {result}")
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+            if 'music_actions' not in tables:
+                raise BackupError("That file isn't a YoBot stats database.")
+            return {t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
+    except sqlite3.Error as e:
+        raise BackupError(f"Couldn't read the backup: {e}") from e
+
+
+def restore_backup(source: Path, db_path: Path) -> None:
+    """Replaces the live database's contents with `source`, using SQLite's backup API, so the
+    bot can keep running (its other connections see the restored data). Blocking."""
+    try:
+        with closing(sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)) as src,                 closing(sqlite3.connect(db_path, timeout=30)) as dst:
+            src.backup(dst)
+            dst.execute('PRAGMA journal_mode=WAL;')
+    except sqlite3.Error as e:
+        raise BackupError(f"Couldn't restore the backup: {e}") from e

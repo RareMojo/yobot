@@ -1,7 +1,7 @@
 import asyncio
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from discord.ext import commands
 
@@ -24,19 +24,38 @@ class BackupCog(commands.Cog, name="BackupCog", description="Backs up the stats 
         self.backup_dir = bot.data_dir / "backups"
         self.task = None
         self.lock = asyncio.Lock()
+        self.next_run: datetime | None = None  # when the scheduled backup runs next (UTC)
+        self.last_result: tuple[datetime, bool, str] | None = None  # (when, ok, message) of the last run
+
+    @property
+    def remote(self) -> str:
+        return (self.bot.config.get("backup_remote") or "").strip()
+
+    @staticmethod
+    def rclone() -> str | None:
+        return shutil.which("rclone")
 
     @property
     def interval(self) -> float:
         return max(1.0, float(self.bot.config.get("backup_interval_hours", 6))) * 3600
 
     async def cog_load(self):
-        if self.bot.config.get("backup_enabled", True):
-            self.task = asyncio.create_task(self._schedule())
+        self.reschedule()
 
     async def cog_unload(self):
         if self.task is not None:
             self.task.cancel()
             self.task = None
+        self.next_run = None
+
+    def reschedule(self) -> None:
+        """(Re)starts the schedule from the config, e.g. after the interval or backup_enabled changed."""
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
+        self.next_run = None
+        if self.bot.config.get("backup_enabled", True):
+            self.task = asyncio.create_task(self._schedule())
 
     def _age(self) -> float | None:
         """Seconds since the newest backup (None when there is none)."""
@@ -56,13 +75,21 @@ class BackupCog(commands.Cog, name="BackupCog", description="Backs up the stats 
 
     async def _schedule(self):
         while True:
-            await asyncio.sleep(self._next_delay())
+            delay = self._next_delay()
+            self.next_run = datetime.now(timezone.utc) + timedelta(seconds=delay)
+            await asyncio.sleep(delay)
             # A /backup in the meantime counts: then the next one waits a full interval after it.
             if self._due():
                 await self.run_backup()
 
     async def run_backup(self) -> str:
         """Makes a backup (and uploads it if a remote is set). Never raises; returns what happened."""
+        message = await self._run_backup()
+        ok = message.startswith("Stats backed up") and "failed" not in message and "not uploaded" not in message
+        self.last_result = (datetime.now(timezone.utc), ok, message)
+        return message
+
+    async def _run_backup(self) -> str:
         async with self.lock:
             started = time.monotonic()
             try:

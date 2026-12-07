@@ -31,15 +31,29 @@ GROUPS = {
 }
 
 
+def title_search(search: Optional[str]) -> tuple[str, list]:
+    """SQL (" AND ...") keeping titles that contain every word of `search`, in any order (case-insensitive)."""
+    where, params = "", []
+    for word in (search or "").split()[:MAX_SEARCH_WORDS]:
+        escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where += " AND media_title LIKE ? ESCAPE '\\'"
+        params.append(f"%{escaped}%")
+    return where, params
+
+
 class MusicStats:
     def __init__(self, db: Database):
         self.db = db
-        db.executescript(SCHEMA)
+        self.ensure_schema()
+
+    def ensure_schema(self) -> None:
+        """Creates the table, and adds columns newer than the database (also after a restore)."""
+        self.db.executescript(SCHEMA)
         # Added after the table existed: where a song was played ('discord', or 'web' for the
         # browser player). Older databases get the column, with their rows counted as Discord plays.
-        columns = {row[1] for row in db.fetchall("PRAGMA table_info(music_actions)")}
+        columns = {row[1] for row in self.db.fetchall("PRAGMA table_info(music_actions)")}
         if 'source' not in columns:
-            db.execute("ALTER TABLE music_actions ADD COLUMN source TEXT NOT NULL DEFAULT 'discord'")
+            self.db.execute("ALTER TABLE music_actions ADD COLUMN source TEXT NOT NULL DEFAULT 'discord'")
 
     async def record(self, guild_id: int, user, info: dict, playback_speed: float, action: str,
                      source: str = 'discord') -> int:
@@ -121,10 +135,9 @@ class MusicStats:
         if before_id is not None:
             where += " AND id < ?"
             params.append(before_id)
-        for word in (search or "").split()[:MAX_SEARCH_WORDS]:
-            escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            where += " AND media_title LIKE ? ESCAPE '\\'"
-            params.append(f"%{escaped}%")
+        search_where, search_params = title_search(search)
+        where += search_where
+        params += search_params
         rows = await self.db.afetchall(
             f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp, "
             f"EXISTS (SELECT 1 FROM music_actions l WHERE l.action = 'like' AND l.guild_id = m.guild_id "
