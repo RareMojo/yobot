@@ -94,6 +94,9 @@ class FakeManager:
     def get_or_create(self, guild):
         return self.players.setdefault(guild.id, FakePlayer(guild))
 
+    def get(self, guild_id):
+        return self.players.get(guild_id)
+
 
 @pytest.fixture
 async def env(bot):
@@ -488,3 +491,122 @@ async def test_web_command_replies_with_the_link(bot):
     assert kwargs["embed"].thumbnail.url == f"{PUBLIC}/yobot.png"
     [button] = kwargs["view"].children
     assert button.url == PUBLIC
+
+
+# ------------------------------------------------------------ browser player
+YT = "https://www.youtube.com/watch?v=abc"
+
+
+def song_info(url=YT, title="Web Song", duration=60):
+    return {"webpage_url": url, "title": title, "duration": duration, "thumbnail": "https://i/t.jpg",
+            "url": "https://stream"}
+
+
+@pytest.fixture
+def lookups(env, monkeypatch):
+    """Fakes the YouTube lookup: queries map to info dicts (None = no results)."""
+    results = {"web song": song_info(), YT: song_info()}
+
+    async def fake_resolve(cache, query, cookie_file, max_duration):
+        info = results.get(query)
+        if info is None:
+            raise web_server.SongError(f"No results found for: {query}")
+        if info["duration"] > max_duration:
+            raise web_server.SongError("That song is longer than this bot allows.")
+        cache.put(info)
+        return info
+
+    monkeypatch.setattr(web_server, "resolve_song", fake_resolve)
+    return results
+
+
+async def test_find_song_and_record_web_play(env, lookups):
+    url = f"/api/guilds/{env.guild.id}"
+    resp = await env.client.post(f"{url}/songs", json={"query": "web song"}, headers={**env.cookies, **CSRF})
+    assert resp.status == 200
+    assert await resp.json() == {"title": "Web Song", "url": YT, "duration": 60, "thumbnail": "https://i/t.jpg"}
+    for body, status in (({"query": ""}, 400), ({"query": "nothing"}, 422)):
+        resp = await env.client.post(f"{url}/songs", json=body, headers={**env.cookies, **CSRF})
+        assert resp.status == status
+    assert (await env.client.post(f"{url}/songs", json={"query": "x"}, headers=CSRF)).status == 401
+
+    # Anyone in the server may use the browser player: Alice isn't in voice.
+    assert env.member.voice is None
+    resp = await env.client.post(f"{url}/web-plays", json={"url": YT, "speed": 1.25}, headers={**env.cookies, **CSRF})
+    entry_id = (await resp.json())["id"]
+    page = await (await env.client.get(f"{url}/history", headers=env.cookies)).json()
+    assert page["items"][0]["id"] == entry_id
+    assert (page["items"][0]["source"], page["items"][0]["speed"], page["items"][0]["title"]) == ("web", 1.25, "Web Song")
+    for body, status in (({"url": "https://www.youtube.com/watch?v=never"}, 409), ({"url": YT, "speed": 3}, 400)):
+        resp = await env.client.post(f"{url}/web-plays", json=body, headers={**env.cookies, **CSRF})
+        assert resp.status == status
+
+
+def test_existing_databases_get_the_source_column(bot):
+    bot.db.execute("CREATE TABLE music_actions (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, "
+                   "user_id INTEGER NOT NULL, user_name TEXT NOT NULL, media_title TEXT NOT NULL, "
+                   "media_url TEXT NOT NULL, genre TEXT DEFAULT Unknown, playback_speed REAL, duration REAL, "
+                   "action TEXT NOT NULL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)")
+    bot.db.execute("INSERT INTO music_actions (guild_id, user_id, user_name, media_title, media_url, action) "
+                   "VALUES (1, 7, 'Alice', 'Old', 'u', 'request')")
+    MusicStats(bot.db)
+    MusicStats(bot.db)  # a second start leaves it alone
+    assert bot.db.fetchall("SELECT media_title, source FROM music_actions") == [("Old", "discord")]
+
+
+FEED = "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())"
+
+
+async def streams_closed(state):
+    """Waits for the server to close its processes, which it does just after the last byte."""
+    for _ in range(100):
+        if state.streams_total == 0:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("streams stayed open")
+
+
+@pytest.fixture(scope="module")
+def tone_file(tmp_path_factory):
+    import shutil
+    import subprocess
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs FFmpeg")
+    path = tmp_path_factory.mktemp("web-audio") / "song.webm"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=60", "-c:a", "libopus", str(path)],
+                   check=True)
+    return path
+
+
+@pytest.mark.slow
+async def test_listen_streams_mp3(env, lookups, tone_file, monkeypatch):
+    import sys
+    monkeypatch.setattr(web_server.Mp3Stream, "download_command",
+                        lambda self, info_file: [sys.executable, "-c", FEED, str(tone_file)])
+    state = env.app[web_server.KEY_WEB]
+    url = f"/api/guilds/{env.guild.id}/listen"
+    assert (await env.client.get(url, params={"url": YT})).status == 401
+    for params in ({"url": "https://evil.example/song"}, {"url": YT, "t": "-1"}, {"url": YT, "t": "abc"}):
+        assert (await env.client.get(url, params=params, headers=env.cookies)).status == 400
+
+    resp = await env.client.get(url, params={"url": YT}, headers=env.cookies)  # looked up on demand
+    assert resp.status == 200 and resp.headers["Content-Type"] == "audio/mpeg"
+    whole = await resp.read()
+    assert whole[:3] == b"ID3" or whole[:2] in (b"\xff\xfb", b"\xff\xf3")
+    assert 60 * 160_000 / 8 * 0.8 < len(whole) < 60 * 160_000 / 8 * 1.2   # ~60 s at 160 kbit/s
+    tail = await (await env.client.get(url, params={"url": YT, "t": "45"}, headers=env.cookies)).read()
+    assert len(tail) < len(whole) * 0.35                                     # only the last ~15 s
+    await streams_closed(state)
+    assert state.streams[env.member.id] == 0                                 # all closed again
+
+    # Listen along: the bot's current song streams from the player's own lookup.
+    player = player_of(env)
+    player.current_video_info = song_info("https://youtu.be/live", "On Discord")
+    player.current_stream_info = {"webpage_url": "https://youtu.be/live", "duration": 60}
+    resp = await env.client.get(url, params={"url": "https://youtu.be/live", "t": "50"}, headers=env.cookies)
+    assert resp.status == 200 and len(await resp.read()) > 0
+
+    await streams_closed(state)
+    state.streams_total = web_server.MAX_STREAMS
+    assert (await env.client.get(url, params={"url": YT}, headers=env.cookies)).status == 429
+    state.streams_total = 0

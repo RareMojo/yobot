@@ -5,7 +5,9 @@ Access rules (agreed with the owner):
 - Only members in the bot's voice channel can use the controls.
 - When the bot isn't in voice, a member who is in a voice channel can request a
   song and the bot joins *their* channel (like /play).
-Everything goes through the MusicPlayer control API; nothing here plays audio.
+- Anyone who shares the server can use the browser player: the page plays songs
+  itself, streamed as MP3 by the bot (web_audio.py), or listens along to the bot.
+Discord playback goes through the MusicPlayer control API.
 """
 import asyncio
 import collections
@@ -20,6 +22,8 @@ import discord
 from aiohttp import WSMsgType, web
 
 from cogs.Music.music_player import MusicPlayer, QueueItem
+from cogs.Web.web_audio import Mp3Stream, SongCache, SongError, song_summary
+from cogs.Web.web_audio import resolve as resolve_song
 from cogs.Web.auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, DiscordOAuth, SessionStore, set_cookie
 from utils.logger import log_debug, log_error, log_info
 
@@ -27,6 +31,8 @@ CSRF_HEADER = "X-Requested-With"
 CSRF_VALUE = "yobot"
 MAX_QUERY_LENGTH = 300
 RATE_LIMIT = (30, 30.0)  # actions per seconds, per user
+MAX_STREAMS = 6           # browser-player MP3 streams at once, in total (each is a download + FFmpeg)
+MAX_STREAMS_PER_USER = 2  # per user: a seek or next song briefly overlaps the old stream
 REQUEST_ICON = ":satellite: "
 
 KEY_BOT = web.AppKey("bot", object)
@@ -53,6 +59,38 @@ class WebState:
         self._pending: set[int] = set()
         self._actions: dict[int, collections.deque] = collections.defaultdict(collections.deque)
         self._tasks: set[asyncio.Task] = set()
+        # Browser player: recent lookups, and open MP3 streams per user and in total.
+        self.songs = SongCache()
+        self.streams: dict[int, int] = collections.defaultdict(int)
+        self.streams_total = 0
+
+    # ---------------------------------------------------------- browser player
+    @property
+    def cookie_file(self) -> Optional[Path]:
+        configs = getattr(self.bot, "configs_dir", None)
+        return configs / "cookies.txt" if configs else None
+
+    @property
+    def stream_log(self) -> Optional[Path]:
+        data = getattr(self.bot, "data_dir", None)
+        return data / "logs" / "stream.log" if data else None
+
+    async def lookup(self, query: str) -> dict:
+        """A song's yt-dlp info for the browser player (cached), or a 4xx ApiError."""
+        try:
+            return await resolve_song(self.songs, query, self.cookie_file,
+                                      self.bot.config.get("max_media_duration", 3600))
+        except SongError as e:
+            raise ApiError(422, str(e))
+
+    def stream_info(self, guild, url: str) -> Optional[dict]:
+        """The info to stream `url`: the bot's current song in this server (listen along) or a recent lookup."""
+        cog = self._music_cog()
+        player = cog.music_manager.get(guild.id) if cog is not None else None
+        info = getattr(player, "current_video_info", None)
+        if info is not None and info.get("webpage_url") == url and player.current_stream_info:
+            return player.current_stream_info
+        return self.songs.get(url)
 
     # ---------------------------------------------------------------- lookups
     @property
@@ -350,7 +388,7 @@ async def history(request: web.Request):
                                            search=search)
     items = [{"id": row["id"], "title": row["title"], "url": row["url"], "speed": row["speed"] or 1.0,
               "duration": row["duration"], "played_at": _utc_iso(row["timestamp"]), "liked": row["liked"],
-              "requester": _person(guild, row["user_id"], row["user_name"])}
+              "requester": _person(guild, row["user_id"], row["user_name"]), "source": row["source"]}
              for row in rows[:HISTORY_PAGE]]
     return web.json_response({"items": items, "more": len(rows) > HISTORY_PAGE})
 
@@ -540,6 +578,91 @@ ACTIONS = {"play": _play, "pause": _pause, "resume": _resume, "skip": _skip, "st
            "seek": _seek}
 
 
+# ------------------------------------------------------------ browser player
+def _query(body: dict) -> str:
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ApiError(400, "Enter a song name or URL.")
+    query = query.strip()
+    if len(query) > MAX_QUERY_LENGTH:
+        raise ApiError(400, f"Keep it under {MAX_QUERY_LENGTH} characters.")
+    return query
+
+
+async def find_song(request: web.Request):
+    """Looks a song up for the browser player: {query} -> title, url, duration, thumbnail."""
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    state.guild_for(user, _guild_id(request))
+    state.check_rate(user)
+    info = await state.lookup(_query(await _body(request)))
+    return web.json_response(song_summary(info))
+
+
+async def listen(request: web.Request):
+    """The song at ?url= as an MP3 stream from ?t= seconds, for the browser player.
+
+    Only YouTube URLs: either the song the bot is playing in this server (listen along)
+    or one the page looked up. Streams are limited per user and in total, since each
+    one is a download and an FFmpeg process on the bot's machine.
+    """
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, _member = state.guild_for(user, _guild_id(request))
+    url = request.query.get("url", "")
+    if not MusicPlayer.URL_REGEX.match(url):
+        raise ApiError(400, "Only YouTube songs can be played.")
+    try:
+        start = float(request.query.get("t", "0"))
+    except ValueError:
+        raise ApiError(400, "Bad start time.")
+    if not math.isfinite(start) or start < 0:
+        raise ApiError(400, "Bad start time.")
+    state.check_rate(user)
+    if state.streams_total >= MAX_STREAMS or state.streams[user.id] >= MAX_STREAMS_PER_USER:
+        raise ApiError(429, "Too many songs are streaming right now. Try again in a moment.")
+    info = state.stream_info(guild, url) or await state.lookup(url)
+    duration = info.get("duration") or 0
+    if duration:
+        start = min(start, max(0.0, duration - MusicPlayer.SEEK_END_MARGIN))
+
+    state.streams[user.id] += 1
+    state.streams_total += 1
+    stream = Mp3Stream(info, start, state.cookie_file, state.stream_log)
+    response = web.StreamResponse(headers={"Content-Type": "audio/mpeg", "Cache-Control": "no-store",
+                                           "X-Content-Type-Options": "nosniff"})
+    try:
+        await stream.open()
+        await response.prepare(request)
+        while chunk := await stream.read():
+            await response.write(chunk)
+        await response.write_eof()
+    except ConnectionError:
+        pass  # the page stopped listening (pause, seek, next song, closed tab)
+    finally:
+        await stream.close()
+        state.streams[user.id] -= 1
+        state.streams_total -= 1
+    return response
+
+
+async def record_web_play(request: web.Request):
+    """Records a song the browser player started, as a 'web' play in the history: {url, speed}."""
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    guild, member = state.guild_for(user, _guild_id(request))
+    state.check_rate(user)
+    body = await _body(request)
+    speed = body.get("speed", 1.0)
+    if speed not in MusicPlayer.SPEEDS:
+        raise ApiError(400, "Unknown speed.")
+    info = state.songs.get(body.get("url") or "")
+    if info is None:
+        raise ApiError(409, "Look the song up first.")
+    entry_id = await state.music.stats.record(guild.id, member, info, float(speed), "request", source="web")
+    return web.json_response({"ok": True, "id": entry_id})
+
+
 async def events(request: web.Request):
     """WebSocket: a state snapshot now and after every change."""
     state: WebState = request.app[KEY_WEB]
@@ -601,6 +724,9 @@ def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_gette
     app.router.add_get("/api/guilds/{guild_id}/history", history)
     app.router.add_get("/api/guilds/{guild_id}/stats", stats)
     app.router.add_post("/api/guilds/{guild_id}/history/{entry_id}/like", like_history)
+    app.router.add_post("/api/guilds/{guild_id}/songs", find_song)
+    app.router.add_get("/api/guilds/{guild_id}/listen", listen)
+    app.router.add_post("/api/guilds/{guild_id}/web-plays", record_web_play)
     app.router.add_post("/api/guilds/{guild_id}/{action}", action)
     _static_routes(app, dist)
 

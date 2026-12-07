@@ -25,11 +25,15 @@ export interface NowPlaying {
   paused: boolean;
   requester: string | null;
   requester_avatar: string | null;
+  /** Browser player: the stream is still starting (or catching up after a jump). */
+  buffering?: boolean;
 }
 
 export interface QueueEntry {
   query: string;
   is_url: boolean;
+  /** Browser player: the song's title (queued songs are already looked up). */
+  title?: string;
   speed: number;
   requester: string | null;
   requester_avatar: string | null;
@@ -49,6 +53,16 @@ export interface PlayerState {
   volume: number;
   speeds: number[];
   server_time: number;
+  /** Set when the page plays the music itself: "own" player or "along" with Discord. */
+  browser?: "own" | "along";
+}
+
+/** A song looked up for the browser player. */
+export interface SongInfo {
+  title: string;
+  url: string;
+  duration: number | null;
+  thumbnail: string | null;
 }
 
 export type Action =
@@ -70,6 +84,8 @@ export interface HistoryItem {
   played_at: string | null;
   liked: boolean;
   requester: Person;
+  /** "web" for songs played in the browser player. */
+  source: "discord" | "web";
 }
 
 export interface HistoryPage {

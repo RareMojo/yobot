@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Heart, History as HistoryIcon, Play, Search, X } from "lucide-react";
+import { Globe, Heart, History as HistoryIcon, Play, Search, X } from "lucide-react";
 import { api } from "../api";
 import type { Action, HistoryItem, PlayerState } from "../types";
 import { dayHeading, formatTime, SPEED_NAMES, timeOfDay, youtubeThumb } from "../format";
@@ -89,7 +89,9 @@ export function History({ guildId, state, act, onError }: Props) {
   };
 
   const canPlay = !!state && (state.can_control || state.can_start) && state.has_music_channel;
-  const playTip = canPlay ? undefined : "Join a voice channel (or the bot's) to request songs";
+  const playTip = canPlay ? undefined : state?.browser === "along"
+    ? "Go back to your player to play songs in the browser"
+    : "Join a voice channel (or the bot's) to request songs";
 
   let lastDay = "";
   return (
@@ -135,6 +137,9 @@ export function History({ guildId, state, act, onError }: Props) {
                     <span className="nowrap">{item.played_at ? timeOfDay(item.played_at) : ""}</span>
                     {item.duration ? <><span className="dot" aria-hidden="true" /><span className="nowrap">{formatTime(item.duration)}</span></> : null}
                     {item.speed !== 1 && <span className="chip small accent">{SPEED_NAMES[item.speed]} {item.speed}×</span>}
+                    {item.source === "web" && (
+                      <span className="chip small" title="Played in the browser"><Globe size={11} aria-hidden="true" /> Browser</span>
+                    )}
                   </span>
                 </div>
                 <div className="row-actions">

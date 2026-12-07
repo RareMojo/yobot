@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChartColumn, CircleAlert, Headphones, Heart, History as HistoryIcon, LogOut, Radio, WifiOff } from "lucide-react";
+import { ChartColumn, CircleAlert, Headphones, Heart, History as HistoryIcon, LogOut, Radio, RadioTower, Undo2, WifiOff } from "lucide-react";
 import { api, ApiError } from "./api";
-import type { Action, Guild, User } from "./types";
+import type { Action, Guild, PlayerState, User } from "./types";
+import { useBrowserPlayer, useListenAlong } from "./useBrowserPlayer";
 import { useGuildState } from "./useGuildState";
 import { Player } from "./components/Player";
 import { RequestForm } from "./components/RequestForm";
 import { QueueList } from "./components/QueueList";
 import { History } from "./components/History";
 import { StatsView } from "./components/StatsView";
-import { Avatar } from "./components/common";
+import { Avatar, Toggle } from "./components/common";
 
 const GUILD_KEY = "yobot.guild";
 const TABS = [["player", "Player", Radio], ["stats", "Stats", ChartColumn]] as const;
@@ -81,9 +82,58 @@ export default function App() {
 
   if (user === undefined) return <div className="boot"><img src="/yobot.png" alt="" className="boot-logo" /></div>;
   if (user === null) return <Login />;
+  return (
+    <Shell user={user} guilds={guilds} guildId={guildId} chooseGuild={chooseGuild} tab={tab} setTab={setTab}
+           live={live} act={act} toast={toast} setToast={setToast} onLogout={() => api.logout().finally(() => setUser(null))} />
+  );
+}
 
-  const state = live.state;
+type Mode = "discord" | "browser";
+
+/** Where the music plays: Discord (the bot) or this browser. Not in voice means browser. */
+function useMode(state: PlayerState | null): [Mode, (m: Mode) => void, boolean] {
+  const inVoice = !!state?.user_channel;
+  const [choice, setChoice] = useState<Mode | null>(null);
+  useEffect(() => {
+    if (!state) return;
+    // First time we know: start where you can listen. Leaving voice moves you to the browser.
+    if (choice === null) setChoice(inVoice ? "discord" : "browser");
+    else if (!inVoice && choice === "discord") setChoice("browser");
+  }, [state, inVoice, choice]);
+  return [choice ?? "browser", setChoice, inVoice];
+}
+
+function Shell({ user, guilds, guildId, chooseGuild, tab, setTab, live, act, toast, setToast, onLogout }: {
+  user: User; guilds: Guild[]; guildId: string | null; chooseGuild: (id: string) => void;
+  tab: Tab; setTab: (t: Tab) => void; live: ReturnType<typeof useGuildState>;
+  act: (action: Action, body?: object) => Promise<boolean>;
+  toast: string | null; setToast: (t: string | null) => void; onLogout: () => void;
+}) {
+  const discordState = live.state;
+  const [mode, setMode, inVoice] = useMode(discordState);
+  const [along, setAlong] = useState(false);
+  const own = useBrowserPlayer(guildId, user, setToast);
+  const alongPlayer = useListenAlong(guildId, discordState, live.receivedAt, mode === "browser" && along);
+  useEffect(() => { setAlong(false); }, [guildId]);
+
+  // Only one thing plays at a time: leaving your own player pauses it.
+  useEffect(() => { if (mode !== "browser" || along) own.pause(); }, [mode, along, own.pause]);
+
+  let state = discordState;
+  let receivedAt = live.receivedAt;
+  let doAct = act;
+  if (discordState && mode === "browser") {
+    if (along) {
+      state = alongPlayer.view(discordState);
+      doAct = alongPlayer.act;
+    } else {
+      state = own.view(discordState);
+      receivedAt = own.receivedAt;
+      doAct = own.act;
+    }
+  }
   const guild = guilds.find((g) => g.id === guildId);
+  const botPlaying = discordState?.now_playing ?? null;
   return (
     <div className="shell">
       <header className="topbar">
@@ -122,7 +172,7 @@ export default function App() {
             <Avatar person={user} size={30} />
             <span className="me-name">{user.name}</span>
             <button type="button" className="icon-btn small" title="Log out" aria-label="Log out"
-                    onClick={() => api.logout().finally(() => setUser(null))}>
+                    onClick={onLogout}>
               <LogOut size={16} />
             </button>
           </div>
@@ -138,12 +188,28 @@ export default function App() {
           <div className="player skeleton-player" aria-busy="true" />
         ) : (
           <>
-            <Player state={state} receivedAt={live.receivedAt} act={act} />
-            <div className="columns">
-              <RequestForm state={state} act={act} />
-              <QueueList state={state} act={act} />
+            <div className="modebar">
+              <span className="modebar-label">Play in</span>
+              <Toggle value={mode} onChange={setMode} label="Where the music plays"
+                      options={[["discord", "Discord"], ["browser", "Browser"]]}
+                      disabled={inVoice ? undefined : { discord: "Join a voice channel in Discord to play there" }} />
+              {mode === "browser" && !along && botPlaying && (
+                <button type="button" className="btn ghost small" onClick={() => setAlong(true)}>
+                  <RadioTower size={15} aria-hidden="true" /> Listen along to Discord
+                </button>
+              )}
+              {mode === "browser" && along && (
+                <button type="button" className="btn ghost small" onClick={() => setAlong(false)}>
+                  <Undo2 size={15} aria-hidden="true" /> Back to my player
+                </button>
+              )}
             </div>
-            <History guildId={guildId} state={state} act={act} onError={setToast} />
+            <Player state={state} receivedAt={receivedAt} act={doAct} />
+            <div className="columns">
+              <RequestForm state={state} act={doAct} />
+              <QueueList state={state} act={doAct} />
+            </div>
+            <History guildId={guildId} state={state} act={doAct} onError={setToast} />
           </>
         )}
       </main>

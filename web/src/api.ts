@@ -1,4 +1,4 @@
-import type { Action, Guild, HistoryPage, Stats, Timeframe, User } from "./types";
+import type { Action, Guild, HistoryPage, SongInfo, Stats, Timeframe, User } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -42,6 +42,21 @@ export const api = {
     }),
   stats: (guildId: string, timeframe: Timeframe, mine: boolean) =>
     request<Stats>(`/api/guilds/${guildId}/stats?timeframe=${timeframe}${mine ? "&mine=1" : ""}`),
+  findSong: (guildId: string, query: string) =>
+    request<SongInfo>(`/api/guilds/${guildId}/songs`, {
+      method: "POST",
+      headers: POST_HEADERS,
+      body: JSON.stringify({ query }),
+    }),
+  recordWebPlay: (guildId: string, url: string, speed: number) =>
+    request<{ ok: true; id: number }>(`/api/guilds/${guildId}/web-plays`, {
+      method: "POST",
+      headers: POST_HEADERS,
+      body: JSON.stringify({ url, speed }),
+    }),
+  /** The MP3 stream of a song from `start` seconds, for an <audio> element. */
+  listenUrl: (guildId: string, url: string, start: number) =>
+    `/api/guilds/${guildId}/listen?${new URLSearchParams({ url, t: start.toFixed(1) })}`,
   action: (guildId: string, action: Action, body?: object) =>
     request<{ ok: true; [key: string]: unknown }>(`/api/guilds/${guildId}/${action}`, {
       method: "POST",

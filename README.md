@@ -150,7 +150,13 @@ If YouTube blocks requests ("Sign in to confirm you're not a bot"), export your 
 
 ## Music web UI
 
-A web page for the music player in each server. It updates live and stays in sync with the buttons and commands in Discord, and it works on phones too.
+A web page for the music player in each server. It updates live and stays in sync with the buttons and commands in Discord, and it works on phones too. It can also play the music itself, right in your browser.
+
+- **Play in: Discord / Browser** (at the top of the player page):
+  - **Discord** controls the bot in your voice channel, as described below.
+  - **Browser** is your own player on the page: request songs, queue them, skip, pause, jump around and change speed, all just for you. The bot streams each song to your browser (it downloads and converts it, like it does for Discord). These plays show up in the history and stats with a **Browser** badge.
+  - **Listen along to Discord** (in Browser mode, while the bot is playing) plays what the bot is playing in Discord, in step with it, so you can listen without joining voice. Pauses, skips, jumps and speed changes follow the bot; the volume is your own.
+  - If you aren't in a voice channel, the page starts in Browser mode (Discord needs you in voice). Otherwise it starts in Discord mode, and you can switch any time.
 
 - **Player:** the current song with its artwork, requester, progress and speed, plus the same controls as the player buttons: pause/resume, skip, stop, replay, like, 🐢/🐇 and volume. Click or drag anywhere on the progress bar to jump to that time in the song (or focus it and use the arrow keys for 5-second steps); it works while paused too.
 - **Request a song:** search or paste a URL, and pick slow, normal or fast.
@@ -167,6 +173,7 @@ Anyone who can see a server's player can see its history and stats, and like son
 - You log in with your Discord account and see the servers you share with the bot.
 - Only people **in the bot's voice channel** can use the controls; everyone else can watch.
 - When the bot isn't in voice, anyone **in a voice channel** can request a song, and the bot joins **their** channel (like `/play`). The player message goes to the first configured music channel.
+- **Anyone** who shares the server can use the browser player and listen along. The bot streams at most 6 songs to browsers at once (2 per person), so its own Discord playback stays smooth.
 
 **Set it up**
 1. In the [Developer Portal](https://discord.com/developers/applications), open your application → **OAuth2**:
@@ -267,7 +274,7 @@ SD cards wear out, and a big system upgrade can be what finishes one off. Keep a
 | `utils/charts.py` | Stats charts, rendered in a worker process so playback never stutters |
 | `utils/config.py`, `utils/discord_helpers.py` | Config schema and updates; embeds, formatting, joining voice |
 | `utils/terminal_cmds.py` | Console commands (one table, `COMMANDS`) |
-| `cogs/Web/` | Web UI server (aiohttp on the bot's event loop): Discord login (`auth.py`), REST + WebSocket API and access rules (`web_server.py`), start/stop (`web_cog.py`) |
+| `cogs/Web/` | Web UI server (aiohttp on the bot's event loop): Discord login (`auth.py`), REST + WebSocket API and access rules (`web_server.py`), song lookups and MP3 streams for the browser player (`web_audio.py`), start/stop (`web_cog.py`) |
 | `web/` | The React + TypeScript frontend (Vite). `web/dist` is the built page the bot serves |
 
 ### Tests

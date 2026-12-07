@@ -35,14 +35,20 @@ class MusicStats:
     def __init__(self, db: Database):
         self.db = db
         db.executescript(SCHEMA)
+        # Added after the table existed: where a song was played ('discord', or 'web' for the
+        # browser player). Older databases get the column, with their rows counted as Discord plays.
+        columns = {row[1] for row in db.fetchall("PRAGMA table_info(music_actions)")}
+        if 'source' not in columns:
+            db.execute("ALTER TABLE music_actions ADD COLUMN source TEXT NOT NULL DEFAULT 'discord'")
 
-    async def record(self, guild_id: int, user, info: dict, playback_speed: float, action: str) -> None:
-        """Stores a request/like/skip of the song described by a yt-dlp info dict."""
-        await self.db.aexecute('''
+    async def record(self, guild_id: int, user, info: dict, playback_speed: float, action: str,
+                     source: str = 'discord') -> int:
+        """Stores a request/like/skip of the song described by a yt-dlp info dict. Returns its id."""
+        return await self.db.aexecute('''
             INSERT INTO music_actions (
                 guild_id, user_id, user_name, media_title, media_url,
-                genre, playback_speed, duration, action
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                genre, playback_speed, duration, action, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             guild_id,
             user.id if user else None,
@@ -53,6 +59,7 @@ class MusicStats:
             playback_speed,
             info.get('duration'),
             action,
+            source,
         ))
 
     async def most_recent_request(self, guild_id: int) -> Optional[tuple]:
@@ -121,10 +128,10 @@ class MusicStats:
         rows = await self.db.afetchall(
             f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp, "
             f"EXISTS (SELECT 1 FROM music_actions l WHERE l.action = 'like' AND l.guild_id = m.guild_id "
-            f"        AND l.media_url = m.media_url AND l.user_id = ?) "
+            f"        AND l.media_url = m.media_url AND l.user_id = ?), source "
             f"FROM music_actions m WHERE action = 'request' AND {where} ORDER BY id DESC LIMIT ?",
             [viewer_id] + params + [limit])
-        keys = ('id', 'title', 'url', 'user_id', 'user_name', 'speed', 'duration', 'timestamp', 'liked')
+        keys = ('id', 'title', 'url', 'user_id', 'user_name', 'speed', 'duration', 'timestamp', 'liked', 'source')
         return [{**dict(zip(keys, row)), 'liked': bool(row[8])} for row in rows]
 
     async def toggle_like(self, guild_id: int, request_id: int, user) -> Optional[bool]:

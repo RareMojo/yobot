@@ -31,15 +31,21 @@ export function Toggle<T extends string | boolean>(props: {
   onChange: (value: T) => void;
   options: [T, string][];
   label: string;
+  /** Options that can't be picked right now, with the reason shown on hover. */
+  disabled?: Partial<Record<string, string>>;
 }) {
   return (
     <div className="segmented" role="radiogroup" aria-label={props.label}>
-      {props.options.map(([value, text]) => (
-        <button key={String(value)} type="button" role="radio" aria-checked={props.value === value}
-                className={props.value === value ? "active" : ""} onClick={() => props.onChange(value)}>
-          {text}
-        </button>
-      ))}
+      {props.options.map(([value, text]) => {
+        const reason = props.disabled?.[String(value)];
+        return (
+          <button key={String(value)} type="button" role="radio" aria-checked={props.value === value}
+                  className={props.value === value ? "active" : ""} disabled={!!reason} title={reason}
+                  onClick={() => props.onChange(value)}>
+            {text}
+          </button>
+        );
+      })}
     </div>
   );
 }

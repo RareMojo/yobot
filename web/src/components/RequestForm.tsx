@@ -49,13 +49,15 @@ export function RequestForm({ state, act }: Props) {
 function VoiceHint({ state }: { state: PlayerState }) {
   const { bot_channel: botCh, user_channel: userCh } = state;
   let text: React.ReactNode;
-  if (!state.has_music_channel) text = "This server has no music text channel set up for YoBot.";
+  if (state.browser === "own") text = "Plays here in your browser, just for you";
+  else if (state.browser === "along") text = "Listening along to Discord. Go back to your player to request songs here.";
+  else if (!state.has_music_channel) text = "This server has no music text channel set up for YoBot.";
   else if (botCh && state.can_control) text = <>Listening together in <strong>{botCh.name}</strong></>;
   else if (botCh) text = <>YoBot is in <strong>{botCh.name}</strong>. Join it in Discord to request songs.</>;
   else if (userCh) text = <>YoBot will join you in <strong>{userCh.name}</strong></>;
   else text = "Join a voice channel in Discord and YoBot will join you there.";
   return (
-    <p className={`voice-hint${botCh && state.can_control ? " ok" : ""}`}>
+    <p className={`voice-hint${(botCh && state.can_control) || state.browser === "own" ? " ok" : ""}`}>
       <Headphones size={16} aria-hidden="true" /> <span>{text}</span>
     </p>
   );

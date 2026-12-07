@@ -30,7 +30,7 @@ export function QueueList({ state, act }: Props) {
               <Thumb src={item.is_url ? youtubeThumb(item.query) : null} />
               <div className="row-main">
                 {item.is_url ? (
-                  <a className="row-title" href={item.query} target="_blank" rel="noreferrer noopener">{item.query}</a>
+                  <a className="row-title" href={item.query} target="_blank" rel="noreferrer noopener">{item.title ?? item.query}</a>
                 ) : (
                   <span className="row-title">{item.query}</span>
                 )}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Heart, Pause, Play, Rabbit, RotateCcw, SkipForward, Square, Turtle, Volume1, Volume2, VolumeX,
+  Globe, Heart, Pause, Play, Rabbit, RadioTower, RotateCcw, SkipForward, Square, Turtle, Volume1, Volume2, VolumeX,
 } from "lucide-react";
 import type { Action, NowPlaying, PlayerState } from "../types";
 import { formatTime, SPEED_NAMES } from "../format";
@@ -35,7 +35,8 @@ export function Player({ state, receivedAt, act }: Props) {
   const speed = np?.speed ?? 1;
 
   let status: React.ReactNode;
-  if (np?.paused) status = <span className="chip">Paused</span>;
+  if (np?.buffering) status = <span className="chip">Loading…</span>;
+  else if (np?.paused) status = <span className="chip">Paused</span>;
   else if (np) status = <span className="chip live"><Equalizer /> Now playing</span>;
   else if (state.loading) status = <span className="chip">Starting…</span>;
   else status = <span className="chip">Idle</span>;
@@ -56,6 +57,8 @@ export function Player({ state, receivedAt, act }: Props) {
           <div className="chips">
             {status}
             {np && speed !== 1 && <span className="chip accent">{SPEED_NAMES[speed]} · {speed}×</span>}
+            {state.browser === "own" && <span className="chip"><Globe size={13} aria-hidden="true" /> In your browser</span>}
+            {state.browser === "along" && <span className="chip"><RadioTower size={13} aria-hidden="true" /> Listening along</span>}
           </div>
           <h1 className="np-title">
             {np ? (
@@ -86,11 +89,13 @@ export function Player({ state, receivedAt, act }: Props) {
               <IconButton label="Slower" disabled={!playing || speed <= speeds[0]} onClick={() => act("speed", { step: -1 })}><Turtle /></IconButton>
               <IconButton label="Faster" disabled={!playing || speed >= speeds[speeds.length - 1]} onClick={() => act("speed", { step: 1 })}><Rabbit /></IconButton>
               <IconButton label="Like this song" disabled={!playing} onClick={() => act("like")} className="like"><Heart /></IconButton>
-              <Volume value={state.volume} disabled={!enabled} onCommit={(v) => act("volume", { volume: v })} />
+              <Volume value={state.volume} disabled={!enabled && !state.browser} onCommit={(v) => act("volume", { volume: v })} />
             </div>
           </div>
 
-          {!enabled && state.bot_channel && (
+          {state.browser === "along" ? (
+            <p className="hint">You hear YoBot's Discord music here, in step with it. The volume is just yours.</p>
+          ) : !enabled && state.bot_channel && (
             <p className="hint">Join <strong>{state.bot_channel.name}</strong> in Discord to use the controls.</p>
           )}
         </div>
