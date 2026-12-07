@@ -4,6 +4,7 @@ import { api, ApiError } from "./api";
 import type { Action, Guild, PlayerState, User } from "./types";
 import { useBrowserPlayer, useListenAlong } from "./useBrowserPlayer";
 import { useGuildState } from "./useGuildState";
+import { useTabIcon } from "./useTabIcon";
 import { Player } from "./components/Player";
 import { RequestForm } from "./components/RequestForm";
 import { QueueList } from "./components/QueueList";
@@ -132,6 +133,7 @@ function Shell({ user, guilds, guildId, chooseGuild, tab, setTab, live, act, toa
       doAct = own.act;
     }
   }
+  useTabIcon(state?.now_playing?.url, state?.now_playing?.thumbnail);
   const guild = guilds.find((g) => g.id === guildId);
   const botPlaying = discordState?.now_playing ?? null;
   return (
