@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -58,6 +59,28 @@ class Bot(commands.Bot):
             await self.start(self.discord_token)
         finally:
             await self.shutdown()
+
+    async def setup_hook(self):
+        await self.sync_commands_if_changed()
+
+    async def sync_commands_if_changed(self):
+        """Pushes the slash commands to Discord when they differ from the last push.
+
+        Without this, new commands only appeared after the console `reload`, which a bot
+        running as a service has no way to type. The last pushed set is remembered as a
+        hash in data/, so an unchanged bot doesn't sync on every start (Discord rate-limits it).
+        """
+        hash_file = self.data_dir / "commands.sha256"
+        try:
+            payload = json.dumps([c.to_dict(self.tree) for c in self.tree.get_commands()], sort_keys=True)
+            digest = hashlib.sha256(payload.encode()).hexdigest()
+            if hash_file.exists() and hash_file.read_text().strip() == digest:
+                return
+            synced = await self.tree.sync()
+            hash_file.write_text(digest)
+            self.log.info(f"Slash commands changed; {len(synced)} commands synchronized with Discord.")
+        except Exception:
+            self.log.error(f"Couldn't synchronize slash commands:\n{traceback.format_exc()}")
 
     def start_terminal(self):
         """Starts the console command loop, once (on_ready fires again after reconnects)."""

@@ -145,3 +145,27 @@ def test_update_config_merges(tmp_path):
     path.write_text(json.dumps({'a': 1, 'b': 2}))
     cfg.update_config(path, {'b': 3, 'c': 4})
     assert json.loads(path.read_text()) == {'a': 1, 'b': 3, 'c': 4}
+
+
+
+async def test_slash_commands_sync_only_when_they_change(tmp_path):
+    from types import SimpleNamespace
+
+    from discord_bot.bot import Bot
+
+    command = SimpleNamespace(to_dict=lambda tree: {"name": "web", "description": "link"})
+    tree = SimpleNamespace(get_commands=lambda: [command], sync=AsyncMock(return_value=[command]))
+    fake = SimpleNamespace(data_dir=tmp_path, tree=tree, log=mock.MagicMock())
+
+    await Bot.sync_commands_if_changed(fake)  # first start: nothing pushed yet
+    await Bot.sync_commands_if_changed(fake)  # same commands: no second sync
+    assert tree.sync.await_count == 1
+
+    command.to_dict = lambda tree: {"name": "web", "description": "changed"}
+    await Bot.sync_commands_if_changed(fake)
+    assert tree.sync.await_count == 2
+
+    tree.sync.side_effect = RuntimeError("Discord is down")
+    command.to_dict = lambda tree: {"name": "web", "description": "again"}
+    await Bot.sync_commands_if_changed(fake)  # logged, not raised
+    fake.log.error.assert_called_once()

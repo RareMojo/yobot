@@ -29,7 +29,7 @@ You can even try to create your own extensions without touching <i>ANY</i> of th
 | **Core** | `/helpyobot`, `/prune`, `/commandstats`, `/chickensandwich` |
 | **Music** | `/play`, `/slowplay`, `/fastplay`, `/replay`, `/stop`, `/skip`, `/queue`, `/clear`, `/volume`, `/musicstats` |
 | **Quotes** | `/quote`, `/getquote`, `/addquote`, `/delquote`, `/listquotes` |
-| **Web** | Optional music web UI in the browser (see [Music web UI](#music-web-ui)) |
+| **Web** | `/web` (a link to the music web UI, see [Music web UI](#music-web-ui)) |
 
 The music player is controlled with reaction buttons on the "Now Playing" message: ⏮️ replay, ▶️ resume, ⏸️ pause, ⏹️ stop, ⏭️ skip, 🐢 slower, 🐇 faster, ❤️ like.
 
@@ -45,7 +45,7 @@ Type these into the bot's console window while it is running:
 | Command | Description |
 |---|---|
 | `help` | Lists terminal commands |
-| `reload` | Syncs slash commands with Discord |
+| `reload` | Syncs slash commands with Discord. The bot also does this by itself at startup whenever its commands have changed |
 | `setbotname`, `setavatar`, `setpresence`, `setowner` | Change the bot's profile and owner |
 | `debug` | Toggles debug logging |
 | `ping` | Pongs |
@@ -173,7 +173,7 @@ Anyone who can see a server's player can see its history and stats, and like son
    - copy the **Client Secret** and add it to `.env` as `DISCORD_CLIENT_SECRET=...`,
    - under **Redirects**, add `<web_public_url>/auth/callback` (for a first local test: `http://localhost:8080/auth/callback`).
 2. In `configs/config.json` set `"web_enabled": true` and `web_public_url` (see the table above), then restart the bot. The log shows `Web UI listening on ...`.
-3. Open `web_public_url` and log in.
+3. Open `web_public_url` and log in. In Discord, `/web` gives anyone a button that opens it.
 
 **Reaching it from the internet:** keep `web_host` at `127.0.0.1` and run a tunnel that gives you a fixed HTTPS address pointing at `http://localhost:8080`, for example a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on your own domain or an [ngrok](https://ngrok.com/) static domain. Set `web_public_url` to that `https://` address and register its `/auth/callback` redirect. Don't open the port on your router directly: the tunnel provides HTTPS, and login cookies are only marked secure on an `https://` URL.
 
