@@ -152,10 +152,10 @@ If YouTube blocks requests ("Sign in to confirm you're not a bot"), export your 
 
 A web page for the music player in each server. It updates live and stays in sync with the buttons and commands in Discord, and it works on phones too.
 
-- **Player:** the current song with its artwork, requester, progress and speed, plus the same controls as the player buttons: pause/resume, skip, stop, replay, like, 🐢/🐇 and volume.
+- **Player:** the current song with its artwork, requester, progress and speed, plus the same controls as the player buttons: pause/resume, skip, stop, replay, like, 🐢/🐇 and volume. Click or drag anywhere on the progress bar to jump to that time in the song (or focus it and use the arrow keys for 5-second steps); it works while paused too.
 - **Request a song:** search or paste a URL, and pick slow, normal or fast.
 - **Queue:** what's coming up and who asked for it.
-- **Play history:** every song ever requested, newest first, grouped by day, loading more as you scroll. Filter it to just your requests. Each song has small icon buttons (on desktop they appear when you point at the row):
+- **Play history:** every song ever requested, newest first, grouped by day, loading more as you scroll. Filter it to just your requests, or search it by song title (every word you type must appear, in any order). Each song has small icon buttons (on desktop they appear when you point at the row):
   - ▶ plays it again at the speed it was played,
   - **1×** plays it again at normal speed (on songs that were played slow or fast),
   - ♡ likes it; press again to take the like back. A liked heart stays visible.
@@ -261,7 +261,7 @@ SD cards wear out, and a big system upgrade can be what finishes one off. Keep a
 ### Layout
 | Path | What it does |
 |---|---|
-| `cogs/Music/music_player.py` | `MusicPlayer`: the control API (`play`, `pause`, `resume`, `skip`, `stop`, `replay_current`, `like`, `set_volume`, `change_speed`, `queue_snapshot`, `now_playing`), the yt-dlp → FFmpeg stream, and the player message. Commands and buttons both call it. `add_listener` reports state changes (track start/end, pause, resume, stop, queue, volume, speed) |
+| `cogs/Music/music_player.py` | `MusicPlayer`: the control API (`play`, `pause`, `resume`, `skip`, `stop`, `replay_current`, `like`, `set_volume`, `change_speed`, `seek`, `queue_snapshot`, `now_playing`), the yt-dlp → FFmpeg stream, and the player message. Commands and buttons both call it. `add_listener` reports state changes (track start/end, pause, resume, stop, queue, volume, speed, seek) |
 | `cogs/Music/music_stats.py` | All music SQL (requests, likes, skips, stats queries) |
 | `utils/db.py` | SQLite helper (WAL mode; async calls run in a worker thread) |
 | `utils/charts.py` | Stats charts, rendered in a worker process so playback never stutters |

@@ -60,6 +60,7 @@ class FakePlayer:
         self.stop = AsyncMock(return_value=True)
         self.like = AsyncMock(return_value=True)
         self.change_speed = AsyncMock(return_value=1.25)
+        self.seek = AsyncMock(return_value=42.0)
         self.pause = MagicMock(return_value=True)
         self.resume = MagicMock(return_value=True)
         self.set_volume = MagicMock()
@@ -284,6 +285,23 @@ async def test_volume_and_speed_validation(env):
     player.current_playback_speed = 1.25
     resp = await post(env, "speed", {"step": 1})
     assert resp.status == 409 and "fastest" in (await resp.json())["error"]
+
+
+async def test_seek(env):
+    put_bot_in_voice(env)
+    player = player_of(env)
+    player.current_video_info = {"title": "Song"}
+    assert (await post(env, "seek", {"position": 42})).status == 403  # not in the bot's channel
+    env.member.voice = SimpleNamespace(channel=env.guild.voice_channels[0])
+    for bad in (-1, "42", True, None, float("nan"), float("inf")):
+        assert (await post(env, "seek", {"position": bad})).status == 400, bad
+    resp = await post(env, "seek", {"position": 41.5})
+    assert resp.status == 200 and (await resp.json())["position"] == 42.0
+    player.seek.assert_awaited_once_with(41.5)
+    player.seek.return_value = None
+    assert (await post(env, "seek", {"position": 10})).status == 409  # busy or nothing there
+    player.current_video_info = None
+    assert (await post(env, "seek", {"position": 10})).status == 409  # nothing playing
 
 
 async def test_rate_limit(env, monkeypatch):

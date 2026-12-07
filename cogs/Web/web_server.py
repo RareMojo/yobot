@@ -9,6 +9,7 @@ Everything goes through the MusicPlayer control API; nothing here plays audio.
 """
 import asyncio
 import collections
+import math
 import secrets
 import time
 from pathlib import Path
@@ -521,8 +522,22 @@ async def _speed(state, guild, member, player, acc, body):
     return {"speed": new_speed}
 
 
+async def _seek(state, guild, member, player, acc, body):
+    position = body.get("position")
+    if not isinstance(position, (int, float)) or isinstance(position, bool) \
+            or not math.isfinite(position) or position < 0:
+        raise ApiError(400, "Position must be a number of seconds.")
+    if player.current_video_info is None:
+        raise ApiError(409, "Nothing is playing.")
+    new_position = await player.seek(position)
+    if new_position is None:
+        raise ApiError(409, "Couldn't jump there. Try again in a moment.")
+    return {"position": new_position}
+
+
 ACTIONS = {"play": _play, "pause": _pause, "resume": _resume, "skip": _skip, "stop": _stop,
-           "clear": _clear, "replay": _replay, "like": _like, "volume": _volume, "speed": _speed}
+           "clear": _clear, "replay": _replay, "like": _like, "volume": _volume, "speed": _speed,
+           "seek": _seek}
 
 
 async def events(request: web.Request):

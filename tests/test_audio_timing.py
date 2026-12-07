@@ -154,3 +154,27 @@ async def test_live_speed_change(setup):
     frozen = player.current_source.position
     await asyncio.sleep(0.5)
     assert player.current_source.position == frozen
+
+
+async def test_seek_jumps_and_stays_steady(setup):
+    player, vc, old = setup
+    await asyncio.sleep(1)
+    assert await player.seek(40) == 40                     # forward
+    swapped_at = time.perf_counter()
+    new = player.current_source
+    assert new is not old and vc.source.original is new and vc.source.volume == pytest.approx(0.3)
+    assert 40 <= new.position < 40.3
+    await asyncio.sleep(2)
+    assert 41.7 <= new.position <= 42.4                    # plays on at normal speed from there
+    average, bursts = steady([t for t in vc.packets if t > swapped_at + 0.1])
+    assert 0.019 <= average <= 0.0215 and bursts < 3
+
+    assert await player.seek(5) == 5                       # and back
+    assert 5 <= player.current_source.position < 5.3
+
+    vc.pause()
+    await asyncio.sleep(0.3)
+    assert await player.seek(20) == 20 and vc.is_paused()  # stays paused, at the new spot
+    frozen = player.current_source.position
+    await asyncio.sleep(0.5)
+    assert player.current_source.position == frozen and 20 <= frozen < 20.1

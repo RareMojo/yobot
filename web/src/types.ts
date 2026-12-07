@@ -53,7 +53,7 @@ export interface PlayerState {
 
 export type Action =
   | "play" | "pause" | "resume" | "skip" | "stop" | "clear"
-  | "replay" | "like" | "volume" | "speed";
+  | "replay" | "like" | "volume" | "speed" | "seek";
 
 export interface Person {
   id: string | null;

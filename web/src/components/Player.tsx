@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Heart, Pause, Play, Rabbit, RotateCcw, SkipForward, Square, Turtle, Volume1, Volume2, VolumeX,
 } from "lucide-react";
@@ -33,7 +33,6 @@ export function Player({ state, receivedAt, act }: Props) {
   const playing = enabled && np !== null;
   const speeds = state.speeds;
   const speed = np?.speed ?? 1;
-  const percent = np?.duration ? (position / np.duration) * 100 : 0;
 
   let status: React.ReactNode;
   if (np?.paused) status = <span className="chip">Paused</span>;
@@ -69,16 +68,8 @@ export function Player({ state, receivedAt, act }: Props) {
             ) : state.loading ? "Looking it up on YouTube…" : "Request a song below and YoBot will start playing."}
           </p>
 
-          <div className="timeline">
-            <div className="track" role="progressbar" aria-label="Song progress" aria-valuemin={0}
-                 aria-valuemax={np?.duration ?? 0} aria-valuenow={Math.floor(position)}>
-              <div className="fill" style={{ width: `${percent}%` }} />
-            </div>
-            <div className="times">
-              <span>{np ? formatTime(position) : "0:00"}</span>
-              <span>{np ? formatTime(np.duration) : "0:00"}</span>
-            </div>
-          </div>
+          <Timeline np={np} position={position} receivedAt={receivedAt}
+                    canSeek={playing && !!np?.duration} onSeek={(seconds) => act("seek", { position: seconds })} />
 
           <div className="transport">
             <div className="transport-main">
@@ -105,6 +96,113 @@ export function Player({ state, receivedAt, act }: Props) {
         </div>
       </div>
     </section>
+  );
+}
+
+const KEY_STEP = 5;      // seconds an arrow key moves
+const KEY_DELAY = 400;   // ms after the last key press before the jump is sent
+
+/**
+ * The progress bar. When the user may control the player, it's a slider: click or
+ * drag to a spot (a knob and time label show where), or use the arrow keys, and the
+ * song jumps there. Until the server confirms, the bar shows the chosen spot.
+ */
+function Timeline({ np, position, receivedAt, canSeek, onSeek }: {
+  np: NowPlaying | null; position: number; receivedAt: number; canSeek: boolean;
+  onSeek: (seconds: number) => Promise<boolean>;
+}) {
+  const duration = np?.duration ?? 0;
+  const bar = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<number | null>(null);   // time under the pointer
+  const [drag, setDrag] = useState<number | null>(null);     // time being dragged to
+  const [pending, setPending] = useState<{ at: number; doneAt: number | null } | null>(null);
+  const keyTimer = useRef<number | undefined>(undefined);
+
+  // Show the chosen spot until a snapshot from after the jump arrives.
+  useEffect(() => {
+    if (pending?.doneAt != null && receivedAt >= pending.doneAt) setPending(null);
+  }, [receivedAt, pending]);
+  useEffect(() => {
+    if (!pending) return;
+    const id = window.setTimeout(() => setPending(null), 4000);  // never get stuck
+    return () => window.clearTimeout(id);
+  }, [pending]);
+  // A new song or losing control drops any jump in progress.
+  useEffect(() => { setPending(null); setDrag(null); }, [np?.url, canSeek]);
+  useEffect(() => () => window.clearTimeout(keyTimer.current), []);
+
+  const timeAt = (clientX: number) => {
+    const rect = bar.current!.getBoundingClientRect();
+    const seconds = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) * duration;
+    return Math.round(seconds * 10) / 10;
+  };
+  const seek = async (seconds: number) => {
+    setPending({ at: seconds, doneAt: null });
+    const ok = await onSeek(seconds);
+    setPending(ok ? { at: seconds, doneAt: performance.now() } : null);
+  };
+
+  const shown = drag ?? pending?.at ?? position;
+  const percent = duration ? Math.min(100, (shown / duration) * 100) : 0;
+  const label = (seconds: number) => `${formatTime(seconds)} of ${formatTime(duration)}`;
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = { ArrowLeft: -KEY_STEP, ArrowDown: -KEY_STEP, ArrowRight: KEY_STEP, ArrowUp: KEY_STEP }[e.key];
+    let target: number | null = null;
+    if (step !== undefined) target = Math.min(duration, Math.max(0, shown + step));
+    else if (e.key === "Home") target = 0;
+    if (target === null) return;
+    e.preventDefault();
+    // Repeated presses move the knob right away but send one jump when they stop.
+    setPending({ at: target, doneAt: null });
+    window.clearTimeout(keyTimer.current);
+    keyTimer.current = window.setTimeout(() => seek(target), KEY_DELAY);
+  };
+
+  const tip = drag ?? hover;
+  return (
+    <div className="timeline">
+      {canSeek ? (
+        <div ref={bar} className={`scrub${drag !== null ? " dragging" : ""}${pending ? " seeking" : ""}`}
+             role="slider" tabIndex={0} aria-label="Jump to a time in the song"
+             aria-valuemin={0} aria-valuemax={Math.floor(duration)} aria-valuenow={Math.floor(shown)}
+             aria-valuetext={label(shown)}
+             onPointerMove={(e) => {
+               const t = timeAt(e.clientX);
+               if (drag !== null) setDrag(t);
+               if (e.pointerType === "mouse") setHover(t);
+             }}
+             onPointerLeave={() => setHover(null)}
+             onPointerDown={(e) => {
+               if (e.button !== 0) return;
+               e.currentTarget.setPointerCapture(e.pointerId);
+               setDrag(timeAt(e.clientX));
+             }}
+             onPointerUp={(e) => {
+               if (drag === null) return;
+               const t = timeAt(e.clientX);
+               setDrag(null);
+               seek(t);
+             }}
+             onPointerCancel={() => setDrag(null)}
+             onKeyDown={onKeyDown}>
+          <div className="track"><div className="fill" style={{ width: `${percent}%` }} /></div>
+          <div className="knob" style={{ left: `${percent}%` }} aria-hidden="true" />
+          {tip !== null && (
+            <div className="scrub-tip" style={{ left: `${(tip / duration) * 100}%` }} aria-hidden="true">{formatTime(tip)}</div>
+          )}
+        </div>
+      ) : (
+        <div className="track" role="progressbar" aria-label="Song progress" aria-valuemin={0}
+             aria-valuemax={duration} aria-valuenow={Math.floor(position)}>
+          <div className="fill" style={{ width: `${percent}%` }} />
+        </div>
+      )}
+      <div className="times">
+        <span>{np ? formatTime(shown) : "0:00"}</span>
+        <span>{np ? formatTime(np.duration) : "0:00"}</span>
+      </div>
+    </div>
   );
 }
 

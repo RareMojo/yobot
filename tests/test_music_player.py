@@ -312,6 +312,50 @@ async def test_change_speed_guards(bot, player):
     assert await player.change_speed(+1) is None      # already fastest
 
 
+async def test_seek(bot, player):
+    events = []
+    player.add_listener(lambda e, p, d: events.append((e, d)))
+    assert await player.seek(30) is None  # nothing playing
+
+    info = song('one', duration=100)
+    wrapper = MagicMock(spec=discord.PCMVolumeTransformer)
+    wrapper.volume = 0.2
+    vc = make_vc(paused=True)
+    vc.source = wrapper
+    bot.voice_clients = [vc]
+    player.current_source, player.current_video_info, player.current_stream_info = \
+        SimpleNamespace(position=10.0), info, {}
+    player.current_playback_speed = 1.25
+    made = []
+
+    def make_source(info, stream_info, speed, start):
+        new = MagicMock(spec=mp.YTDLPAudio)
+        new.is_opus.return_value = False
+        new.prime.return_value = b'frame'
+        new.start, new.speed = start, speed
+        made.append(new)
+        return new
+    player._make_source = make_source
+
+    assert await player.seek(42.5) == 42.5
+    new = made[-1]
+    assert (new.start, new.speed) == (42.5, 1.25)          # same speed, new spot
+    assert player.current_source is new and vc.source.original is new
+    assert vc.source.volume == 0.2 and vc.pause.called      # keeps volume, stays paused
+    assert events[-1] == ('seek', {'position': 42.5}) and player._seeks == 1
+
+    assert await player.seek(500) == 98 and made[-1].start == 98  # stops short of the end
+    assert await player.seek(-5) == 0.0
+
+    made_before = len(made)
+    nothing = MagicMock(spec=mp.YTDLPAudio)
+    nothing.prime.return_value = b''
+    player._make_source = MagicMock(return_value=nothing)
+    assert await player.seek(50) is None                    # no audio there: keep playing as before
+    assert nothing.cleanup.called and player.current_source is made[made_before - 1]
+    assert player._seeks == 3
+
+
 async def test_disconnect_timer_spares_paused_audio(bot, player):
     player.inactivity_duration = 0
     vc = make_vc(paused=True)

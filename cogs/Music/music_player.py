@@ -68,6 +68,16 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
             self._remove_info_file()
             raise
 
+    def _pipe_writer(self, source):
+        # discord.py's thread feeding yt-dlp's output into FFmpeg. When a stream is
+        # cleaned up (song end, skip, speed change, seek), FFmpeg may already be gone
+        # when the download ends; closing FFmpeg's input then raises BrokenPipeError,
+        # which discord.py doesn't catch and the thread would print as a traceback.
+        try:
+            super()._pipe_writer(source)
+        except OSError:
+            pass
+
     def _remove_info_file(self):
         if self._info_file:
             try:
@@ -77,7 +87,8 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
             self._info_file = None
 
     def prime(self):
-        """Blocks until the first audio frame is available (yt-dlp startup takes seconds).
+        """Blocks until the first audio frame is available (yt-dlp startup takes seconds),
+        and returns it (empty when the stream has no audio, e.g. it starts past the end).
 
         Call this in a worker thread before voice_client.play(). discord.py's player
         starts its 20ms send clock when playback begins; if the first read() blocks,
@@ -85,6 +96,7 @@ class YTDLPAudio(discord.FFmpegPCMAudio):
         which listeners hear as the speed rubberbanding.
         """
         self._first_frame = super().read()
+        return self._first_frame
 
     def read(self):
         frame = getattr(self, '_first_frame', None)
@@ -139,6 +151,7 @@ class MusicPlayer:
     SPEEDS = (0.75, 1.0, 1.25)
     REACTIONS = ('⏮️', '▶️', '⏸️', '⏹️', '⏭️', '🐢', '🐇', '❤️')
     START_OFFSET = 1  # seconds skipped at the start of every song
+    SEEK_END_MARGIN = 2  # a seek lands at least this many seconds before the end
     MAX_QUEUE = 100
     DEFAULT_THUMBNAIL = 'https://i.imgur.com/tSuXN8P.png'
     PLAYER_ICON = ':notes: '
@@ -162,7 +175,8 @@ class MusicPlayer:
         self.inactivity_duration = bot.config['inactivity_duration']
         self.ffmpeg_path = shutil.which('ffmpeg') or 'ffmpeg'
         self.cookie_file = bot.configs_dir / 'cookies.txt'
-        self._speed_lock = asyncio.Lock()
+        self._stream_lock = asyncio.Lock()  # one speed change or seek at a time
+        self._seeks = 0  # counts seeks, so the embed's progress bar refreshes even while paused
         # Bumped whenever playback is started or stopped on purpose, so a late
         # after-play callback from an older song can't act on the new state.
         self._generation = 0
@@ -173,7 +187,7 @@ class MusicPlayer:
         """Registers callback(event, player, data). It may be sync or async.
 
         Events: track_start, track_end, pause, resume, stop, queue_change,
-        volume, speed.
+        volume, speed, seek.
         """
         self._listeners.append(callback)
 
@@ -314,52 +328,96 @@ class MusicPlayer:
         up to the old one off the event loop, then swapped in, so the song continues
         where it was. Returns the new speed, or None if nothing changed.
         """
-        if self._speed_lock.locked():
+        if self._stream_lock.locked():
             return None  # a change is already in progress; ignore button spam
-        async with self._speed_lock:
-            voice_client = self.voice_client
-            old = self.current_source
-            info = self.current_video_info
-            wrapper = voice_client.source if voice_client else None
-            if old is None or info is None or not isinstance(wrapper, discord.PCMVolumeTransformer) \
-                    or not (voice_client.is_playing() or voice_client.is_paused()):
+        async with self._stream_lock:
+            if self._live_stream() is None:
                 return None
-
             current = min(self.SPEEDS, key=lambda s: abs(s - self.current_playback_speed))
             index = self.SPEEDS.index(current) + step
             if not 0 <= index < len(self.SPEEDS):
                 return None
             new_speed = self.SPEEDS[index]
-
-            new = self._make_source(info, self.current_stream_info, new_speed, start=old.position)
-            try:
-                await asyncio.to_thread(self._catch_up, new, old)
-            except Exception:
-                new.cleanup()
-                raise
-
-            # The song may have ended, been skipped or stopped meanwhile.
-            if self.current_video_info is not info or voice_client.source is not wrapper \
-                    or not (voice_client.is_playing() or voice_client.is_paused()):
-                new.cleanup()
+            if not await self._swap_stream(new_speed):
                 return None
-
-            was_paused = voice_client.is_paused()
-            # Swapping resets discord.py's send clock, so timing stays steady.
-            voice_client.source = discord.PCMVolumeTransformer(new, volume=wrapper.volume)
-            if was_paused:
-                voice_client.pause()
-            self.current_source = new
-            self.current_playback_speed = new_speed
             self._emit('speed', speed=new_speed)
-
-            # The player thread may still be finishing a read() on the old stream;
-            # killing it now would end that read empty and stop playback.
-            async def cleanup_later():
-                await asyncio.sleep(1)
-                await asyncio.to_thread(wrapper.cleanup)
-            asyncio.create_task(cleanup_later())
             return new_speed
+
+    async def seek(self, seconds: float) -> Optional[float]:
+        """Jumps to `seconds` into the current song (song time), paused or playing.
+
+        Like a speed change, a new stream is started at that spot off the event loop
+        and swapped in once its first frame is ready; the old one plays on until then.
+        Returns the new position, or None if nothing changed (nothing playing,
+        another change in progress, or nothing to play at that spot).
+        """
+        if self._stream_lock.locked():
+            return None
+        async with self._stream_lock:
+            if self._live_stream() is None:
+                return None
+            target = max(0.0, float(seconds))
+            duration = self.current_video_info.get('duration')
+            if duration:
+                target = min(target, max(0.0, duration - self.SEEK_END_MARGIN))
+            if not await self._swap_stream(self.current_playback_speed, start=target):
+                return None
+            self._seeks += 1
+            self._emit('seek', position=target)
+            return target
+
+    def _live_stream(self):
+        """(voice client, its volume wrapper) while a song's stream is playing or paused, else None."""
+        voice_client = self.voice_client
+        wrapper = voice_client.source if voice_client else None
+        if self.current_source is None or self.current_video_info is None \
+                or not isinstance(wrapper, discord.PCMVolumeTransformer) \
+                or not (voice_client.is_playing() or voice_client.is_paused()):
+            return None
+        return voice_client, wrapper
+
+    async def _swap_stream(self, speed: float, start: Optional[float] = None) -> bool:
+        """Replaces the playing stream with a new one at `speed`, keeping pause and volume.
+
+        With `start`, the new stream begins there; without, it continues where the
+        old one is (caught up to it). Call with `_stream_lock` held and a live stream.
+        Returns False if the song changed meanwhile or the new stream had no audio.
+        """
+        voice_client, wrapper = self._live_stream()
+        old, info = self.current_source, self.current_video_info
+        new = self._make_source(info, self.current_stream_info, speed,
+                                start=old.position if start is None else start)
+        try:
+            if start is None:
+                await asyncio.to_thread(self._catch_up, new, old)
+                has_audio = True
+            else:
+                has_audio = bool(await asyncio.to_thread(new.prime))
+        except Exception:
+            new.cleanup()
+            raise
+
+        # The song may have ended, been skipped or stopped meanwhile.
+        if not has_audio or self.current_video_info is not info or voice_client.source is not wrapper \
+                or not (voice_client.is_playing() or voice_client.is_paused()):
+            new.cleanup()
+            return False
+
+        was_paused = voice_client.is_paused()
+        # Swapping resets discord.py's send clock, so timing stays steady.
+        voice_client.source = discord.PCMVolumeTransformer(new, volume=wrapper.volume)
+        if was_paused:
+            voice_client.pause()
+        self.current_source = new
+        self.current_playback_speed = speed
+
+        # The player thread may still be finishing a read() on the old stream;
+        # killing it now would end that read empty and stop playback.
+        async def cleanup_later():
+            await asyncio.sleep(1)
+            await asyncio.to_thread(wrapper.cleanup)
+        asyncio.create_task(cleanup_later())
+        return True
 
     # ---------------------------------------------------------------- playback
     async def _start(self, item: QueueItem, voice_client) -> None:
@@ -621,11 +679,11 @@ class MusicPlayer:
                 and self.current_video_info is video_info:
             source = self.current_source
             position = source.position if source is not None else 0.0
-            state = (voice_client.is_paused(), self.current_playback_speed)
+            state = (voice_client.is_paused(), self.current_playback_speed, self._seeks)
             now = time.monotonic()
 
             # Poll every second, but edit the message only every ~5 s while playing,
-            # or right away on pause/resume or a speed change (Discord rate limits).
+            # or right away on pause/resume, a speed change or a seek (Discord rate limits).
             if state == last_state and (state[0] or now - last_edit < 5):
                 await asyncio.sleep(1)
                 continue
