@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import Optional
 
 PREFIX = 'server_stats-'
-NAME_RE = re.compile(r'^server_stats-\d{8}-\d{6}Z\.db$')
+NAME_RE = re.compile(r'^server_stats-\d{8}-\d{6}Z\.db\Z')  # \Z: no trailing newline
+# backup_remote: a remote configured in rclone.conf, then a folder ("gdrive:YoBot/backups").
+# No inline backends (":sftp,host=...:"), options ("--...") or "..", so the setting can only
+# point at storage the machine's owner set up with `rclone config`.
+REMOTE_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_. -]*:[A-Za-z0-9_ ./-]*\Z')
+
+
+def valid_remote(remote: str) -> bool:
+    """Whether `remote` is empty or a plain `name:path` (see REMOTE_RE)."""
+    return not remote or (REMOTE_RE.match(remote) is not None and '..' not in remote and len(remote) <= 200)
 RCLONE_TIMEOUT = 600  # seconds for one rclone run (it retries by itself when Google rate-limits it)
 
 

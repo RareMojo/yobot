@@ -239,7 +239,7 @@ class AdminData:
             out = io.StringIO()
             writer = csv.writer(out)
             writer.writerow([d[0] for d in cur.description])
-            writer.writerows(cur)
+            writer.writerows([safe_cell(v) for v in row] for row in cur)
             return out.getvalue()
 
     async def export_csv(self, guild_id: int, table: str) -> str:
@@ -248,6 +248,14 @@ class AdminData:
     @staticmethod
     async def _athread(fn, *args):
         return await asyncio.to_thread(fn, *args)
+
+
+def safe_cell(value):
+    """A CSV cell that spreadsheets show as text: song titles and names starting with = + - @
+    (or a tab/return) would otherwise run as formulas in Excel and the like."""
+    if isinstance(value, str) and value[:1] in ('=', '+', '-', '@', chr(9), chr(13)):
+        return "'" + value
+    return value
 
 
 def ensure_all_schemas(db: Database) -> None:

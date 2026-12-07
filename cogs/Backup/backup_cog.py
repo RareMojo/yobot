@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from discord.ext import commands
 
 from cogs.Backup.backup import (BackupError, backup_time, list_backups, make_backup, prune_backups,
-                                prune_remote, upload)
+                                prune_remote, upload, valid_remote)
 from utils.logger import log_error, log_info, log_warning
 
 FIRST_DELAY = 120  # seconds after startup before a due backup runs, so startup stays quick
@@ -99,7 +99,10 @@ class BackupCog(commands.Cog, name="BackupCog", description="Backs up the stats 
                 log_error(self.bot, f"Stats backup failed: {e}")
                 return f"Stats backup failed: {e}"
             message = f"Stats backed up to {path.name} ({path.stat().st_size / 1024:.0f} KB)"
-            remote = (self.bot.config.get("backup_remote") or "").strip()
+            remote = self.remote
+            if remote and not valid_remote(remote):
+                log_warning(self.bot, f"{message}; not uploaded: backup_remote isn't a plain rclone remote (name:path).")
+                return f"{message}; not uploaded: backup_remote isn't a plain rclone remote (name:path)."
             if remote:
                 rclone = shutil.which("rclone")
                 if rclone is None:
