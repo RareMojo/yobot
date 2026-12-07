@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+import discord
 from aiohttp import web
 from discord.ext import commands
 
@@ -22,6 +23,7 @@ class WebCog(commands.Cog, name="WebCog", description="Serves the music web UI."
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.runner = None
+        self.public_url = None  # set while the server is running
         self.sessions = SessionStore()  # in memory: a restart or cog reload logs everyone out
 
     async def cog_load(self):
@@ -45,12 +47,31 @@ class WebCog(commands.Cog, name="WebCog", description="Serves the music web UI."
             await self.runner.cleanup()
             self.runner = None
             return
+        self.public_url = oauth.public_url
         log_info(self.bot, f"Web UI listening on http://{host}:{port} (public URL {oauth.public_url}).")
 
     async def cog_unload(self):
         if self.runner is not None:
             await self.runner.cleanup()
             self.runner = None
+            self.public_url = None
+
+    @commands.hybrid_command(name="web", help="Get the link to the music web UI.")
+    async def web_link(self, ctx: commands.Context):
+        """Replies (only to you) with a button that opens the web UI."""
+        if self.runner is None:
+            await ctx.send("The music web UI isn't turned on.", ephemeral=True, delete_after=10)
+            return
+        embed = discord.Embed(
+            title="YoBot Music", url=self.public_url, color=0x5FCC7A,
+            description=("See what's playing, the queue, the play history and stats, and request songs "
+                         "from your browser or phone. Log in with Discord; the controls work while "
+                         "you're in the bot's voice channel."))
+        if self.public_url.startswith("https://"):  # Discord can only fetch the logo from a public address
+            embed.set_thumbnail(url=f"{self.public_url}/yobot.png")
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(label="Open YoBot Music", url=self.public_url))
+        await ctx.send(embed=embed, view=view, ephemeral=True)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):

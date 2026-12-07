@@ -434,3 +434,20 @@ async def test_serves_built_files(bot, tmp_path):
         assert await (await client.get("/yobot.png")).read() == b"png"
         assert await (await client.get("/assets/app.js")).text() == "js"
         assert (await client.get("/index.html")).status == 404
+
+
+async def test_web_command_replies_with_the_link(bot):
+    cog = web_cog.WebCog(bot)
+    ctx = SimpleNamespace(send=AsyncMock())
+    await cog.web_link.callback(cog, ctx)  # server not running
+    assert "isn't turned on" in ctx.send.await_args.args[0]
+    assert ctx.send.await_args.kwargs["ephemeral"] is True
+
+    cog.runner, cog.public_url = object(), PUBLIC
+    await cog.web_link.callback(cog, ctx)
+    kwargs = ctx.send.await_args.kwargs
+    assert kwargs["ephemeral"] is True
+    assert kwargs["embed"].url == PUBLIC
+    assert kwargs["embed"].thumbnail.url == f"{PUBLIC}/yobot.png"
+    [button] = kwargs["view"].children
+    assert button.url == PUBLIC
