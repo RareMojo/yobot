@@ -99,7 +99,7 @@ async def test_owner_approves_an_admin_who_gets_everything_but_permissions(admin
 
     me = await (await get(admin, "/api/me", cookies)).json()
     assert me["is_admin"] is True and me["is_owner"] is False
-    for path in ("/api/admin/settings", "/api/admin/backups", g(admin, "plays"), "/api/admin/permissions"):
+    for path in ("/api/admin/overview", "/api/admin/backups", g(admin, "plays"), "/api/admin/permissions"):
         assert (await get(admin, path, cookies)).status == 200, path
     listing = await (await get(admin, "/api/admin/permissions", cookies)).json()
     assert listing["can_edit"] is False and [a["id"] for a in listing["admins"]] == [str(ADMIN)]
@@ -111,7 +111,7 @@ async def test_owner_approves_an_admin_who_gets_everything_but_permissions(admin
 
     assert (await post(admin, f"/api/admin/permissions/{ADMIN}/remove")).status == 200
     assert json.loads(admin.bot.config_file.read_text())["admin_ids"] == []
-    assert (await get(admin, "/api/admin/settings", cookies)).status == 403
+    assert (await get(admin, "/api/admin/overview", cookies)).status == 403
     assert (await post(admin, f"/api/admin/permissions/{ADMIN}/remove")).status == 404
 
 
@@ -342,3 +342,107 @@ async def test_restart(admin):
     assert resp.status == 200 and admin.bot.restart_requested is True
     await asyncio.sleep(1.2)
     admin.bot.stop_bot.assert_awaited_once()
+
+
+# --------------------------------------------- owner-only parts and the audit log
+async def audit_items(env, query=""):
+    return (await (await get(env, f"/api/admin/audit{query}")).json())["items"]
+
+
+async def as_admin(env):
+    """Approves ADMIN and returns their login cookies."""
+    env.bot.get_user = lambda i: None
+    cookies = login(env, ADMIN, "Ann")
+    assert (await post(env, "/api/admin/permissions/add", {"user_id": str(ADMIN)})).status == 200
+    return cookies
+
+
+async def test_the_audit_log_records_who_did_what(admin):
+    ann = await as_admin(admin)
+    a = await play(admin, "Song A")
+    assert (await post(admin, g(admin, "plays/delete"), {"ids": [a]}, ann)).status == 200
+    assert (await get(admin, g(admin, "export/music.csv"), ann)).status == 200
+    assert (await post(admin, g(admin, "commands/reset"), {}, ann)).status == 200
+    assert (await post(admin, "/api/admin/settings", {"changes": {"presence": "hi"}})).status == 200
+    items = await audit_items(admin)
+    assert [(i["user_name"], i["action"]) for i in items[:4]] == [
+        ("Alice", "Changed settings"), ("Ann", "Reset command stats"), ("Ann", "Exported stats"), ("Ann", "Deleted plays")]
+    assert '"hi"' in items[0]["details"] and "Song A" in items[3]["details"]
+    assert items[2]["guild_name"] == admin.guild.name and items[-1]["action"] == "Added an admin"
+    # Only the owner reads it, and an admin's attempt is itself recorded.
+    assert (await get(admin, "/api/admin/audit", ann)).status == 403
+    denied = await audit_items(admin, "?denied=1")
+    assert [(i["user_name"], i["action"]) for i in denied] == [("Ann", "Read the audit log")]
+
+
+async def test_the_audit_log_survives_restoring_a_backup(admin):
+    await play(admin, "a")
+    name = (await post(admin, "/api/admin/backups/run")) and list_backups(admin.backup.backup_dir)[-1].name
+    assert (await post(admin, f"/api/admin/backups/{name}/restore", {"where": "local", "confirm": name})).status == 200
+    actions = [i["action"] for i in await audit_items(admin)]
+    assert actions[:2] == ["Restored a backup", "Backed up now"]
+
+
+async def test_strangers_trying_the_admin_page_are_recorded_once(admin):
+    bob = login(admin, 8, "Bob")
+    for _ in range(3):
+        assert (await get(admin, "/api/admin/settings", bob)).status == 403
+    await asyncio.sleep(0.05)
+    tries = [i for i in await audit_items(admin, "?denied=1") if i["user_name"] == "Bob"]
+    assert len(tries) == 1 and tries[0]["details"] == "GET /api/admin/settings"
+
+
+async def test_only_the_owner_sees_and_changes_settings(admin):
+    ann = await as_admin(admin)
+    assert (await get(admin, "/api/admin/settings", ann)).status == 403
+    for changes in ({"presence": "x"}, {"web_host": "0.0.0.0"}, {"guild_whitelist": ["123456789012345678"]}):
+        assert (await post(admin, "/api/admin/settings", {"changes": changes}, ann)).status == 403, changes
+    assert admin.bot.config.get("presence") != "x"
+    denied = [i["action"] for i in await audit_items(admin, "?denied=1")]
+    assert denied == ["Change settings"] * 3 + ["Open the settings"]
+    overview = await (await get(admin, "/api/admin/overview", ann)).json()
+    assert overview["is_owner"] is False and overview["admin_restart_minutes"] == 30
+    owner_view = await (await get(admin, "/api/admin/settings")).json()
+    assert {i["key"] for grp in owner_view["groups"] for i in grp["items"] if i["locked"]} == {"owner_id"}
+
+
+async def test_only_the_owner_deletes_backups(admin):
+    ann = await as_admin(admin)
+    name = (await post(admin, "/api/admin/backups/run", cookies=ann)) and list_backups(admin.backup.backup_dir)[-1].name
+    resp = await post(admin, f"/api/admin/backups/{name}/delete", {"where": "local"}, ann)
+    assert resp.status == 403 and len(list_backups(admin.backup.backup_dir)) == 1
+    assert (await post(admin, f"/api/admin/backups/{name}/delete", {"where": "local"})).status == 200
+
+
+async def test_admins_can_restart_only_every_half_hour(admin):
+    ann = await as_admin(admin)
+    admin.bot.stop_bot = AsyncMock()
+    assert (await post(admin, "/api/admin/restart", {"confirm": True}, ann)).status == 200
+    resp = await post(admin, "/api/admin/restart", {"confirm": True}, ann)
+    assert resp.status == 429 and "minutes" in (await resp.json())["error"]
+    assert (await post(admin, "/api/admin/restart", {"confirm": True})).status == 200  # the owner any time
+    # The limit comes from the audit log, so it outlasts the restart itself.
+    audit = admin.client.app[admin_mod.KEY_AUDIT]
+    await audit.db.aexecute("UPDATE admin_audit SET at = datetime('now', '-31 minutes')")
+    assert (await post(admin, "/api/admin/restart", {"confirm": True}, ann)).status == 200
+    await asyncio.sleep(1.2)
+
+
+@pytest.mark.parametrize("remote", [":sftp,host=evil.example:/x", "--config=/tmp/x", "gdrive:../x", "a:b" + chr(10) + "c"])
+async def test_backup_remote_must_be_a_plain_rclone_remote(admin, remote):
+    resp = await post(admin, "/api/admin/settings", {"changes": {"backup_remote": remote}})
+    assert resp.status == 400
+    assert (await post(admin, "/api/admin/settings", {"changes": {"backup_remote": "gdrive:YoBot/backups"}})).status == 200
+
+
+async def test_csv_cells_cant_run_as_formulas(admin):
+    await play(admin, "=HYPERLINK(\"http://x\")")
+    text = await (await get(admin, g(admin, "export/music.csv"))).text()
+    assert "'=HYPERLINK" in text and ",=HYPERLINK" not in text
+
+
+async def test_backup_names_with_a_newline_are_refused(admin):
+    from cogs.Backup.backup import NAME_RE
+    assert NAME_RE.match("server_stats-20261207-120000Z.db")
+    assert not NAME_RE.match("server_stats-20261207-120000Z.db" + chr(10))
+

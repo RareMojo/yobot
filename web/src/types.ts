@@ -199,10 +199,26 @@ export interface Setting {
   help: string;
   value: SettingValue;
   names: Record<string, string>;
+  /** Read-only for this viewer (owner_id always; the owner-only settings for admins). */
+  locked: boolean;
 }
 
 export interface Settings {
   groups: { title: string; items: Setting[] }[];
   other: Record<string, unknown>;
   playing: string[];
+  admin_restart_minutes: number;
+}
+
+export interface AuditEntry {
+  id: number;
+  at: string | null;
+  user_id: string;
+  user_name: string;
+  action: string;
+  details: string;
+  guild_id: string | null;
+  guild_name: string | null;
+  /** A refused attempt. */
+  denied: boolean;
 }

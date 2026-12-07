@@ -13,7 +13,8 @@ const TABLE_NAMES: Record<string, string> = {
   quotes: "quotes",
 };
 
-export function BackupsAdmin({ tools }: { tools: AdminTools }) {
+/** Admins can back up, download and restore; only the owner deletes backups. */
+export function BackupsAdmin({ tools, isOwner }: { tools: AdminTools; isOwner: boolean }) {
   const status = useLoad(() => adminApi.backups(), []);
   const [remote, setRemote] = useState<BackupFile[] | null>(null);
   const [remoteError, setRemoteError] = useState<string | null>(null);
@@ -116,9 +117,11 @@ export function BackupsAdmin({ tools }: { tools: AdminTools }) {
       <button type="button" className="btn ghost small" disabled={busyName !== null} onClick={() => restore(file, where)}>
         <RotateCcw size={14} aria-hidden="true" /> {busyName === file.name ? "Checking…" : "Restore"}
       </button>
-      <button type="button" className="icon-btn small" title="Delete" aria-label={`Delete ${file.name}`} onClick={() => remove(file, where)}>
-        <Trash2 />
-      </button>
+      {isOwner && (
+        <button type="button" className="icon-btn small" title="Delete" aria-label={`Delete ${file.name}`} onClick={() => remove(file, where)}>
+          <Trash2 />
+        </button>
+      )}
     </li>
   );
 
@@ -143,7 +146,7 @@ export function BackupsAdmin({ tools }: { tools: AdminTools }) {
               {s.remote && !s.rclone && <span className="error-text"> · rclone isn't installed</span>}</dd></div>
           </dl>
         )}
-        <p className="muted admin-lead">Change the schedule under Settings.</p>
+        <p className="muted admin-lead">{isOwner ? "Change the schedule under Settings." : "Only the owner can change the schedule or delete backups."}</p>
       </section>
 
       <section className="panel">

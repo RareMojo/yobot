@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from discord_bot.build import BuildBot
 from utils.config import make_filepaths
+from utils.console import install as install_console_copy
 
 #                     __                 __
 #                    /\ \               /\ \__
@@ -53,6 +54,7 @@ async def main():
 
 
 if __name__ == "__main__":
+    install_console_copy()  # before any logger exists: the admin page's Server Console reads this copy
     try:
         restart = asyncio.run(main())
     except KeyboardInterrupt:

@@ -185,7 +185,7 @@ function Shell({ user, guilds, guildId, chooseGuild, tab, setTab, live, act, toa
 
       <main className="content">
         {tab === "admin" && user.is_admin ? (
-          <AdminView guildId={guildId} guildName={guild?.name ?? ""} />
+          <AdminView guildId={guildId} guildName={guild?.name ?? ""} isOwner={!!user.is_owner} />
         ) : !guildId ? (
           <div className="panel"><p className="muted">You aren't in any server with YoBot.</p></div>
         ) : tab === "stats" ? (

@@ -7,8 +7,13 @@ import { HistoryAdmin } from "./HistoryAdmin";
 import { BackupsAdmin } from "./BackupsAdmin";
 import { SettingsAdmin } from "./SettingsAdmin";
 import { PermissionsAdmin } from "./PermissionsAdmin";
+import { AuditAdmin } from "./AuditAdmin";
+import { ConsoleAdmin } from "./ConsoleAdmin";
+import { RestartButton } from "./RestartButton";
 
-const SECTIONS = [["stats", "Stats"], ["history", "History"], ["backups", "Backups"], ["settings", "Settings"], ["permissions", "Permissions"]] as const;
+const SECTIONS = [["stats", "Stats"], ["history", "History"], ["backups", "Backups"], ["settings", "Settings"], ["permissions", "Permissions"],
+  ["audit", "Audit log"], ["console", "Server console"]] as const;
+const OWNER_SECTIONS: readonly string[] = ["settings", "audit", "console"];
 type Section = (typeof SECTIONS)[number][0];
 const SECTION_KEY = "yobot.adminSection";
 
@@ -19,10 +24,11 @@ export interface AdminTools {
 }
 
 /** The admin page (owner and admins). Stats and History act on the server picked in the top bar. */
-export function AdminView({ guildId, guildName }: { guildId: string | null; guildName: string }) {
+export function AdminView({ guildId, guildName, isOwner }: { guildId: string | null; guildName: string; isOwner: boolean }) {
+  const sections = SECTIONS.filter(([id]) => isOwner || !OWNER_SECTIONS.includes(id));
   const [section, setSectionState] = useState<Section>(() => {
     const saved = sessionStorage.getItem(SECTION_KEY);
-    return SECTIONS.some(([id]) => id === saved) ? (saved as Section) : "stats";
+    return sections.some(([id]) => id === saved) ? (saved as Section) : "stats";
   });
   const setSection = (s: Section) => {
     sessionStorage.setItem(SECTION_KEY, s);
@@ -43,8 +49,10 @@ export function AdminView({ guildId, guildName }: { guildId: string | null; guil
     <div className="admin">
       <div className="admin-head">
         <h1>Admin</h1>
-        <Toggle value={section} onChange={setSection} label="Admin section" options={SECTIONS.map(([id, l]) => [id, l])} />
+        <Toggle value={section} onChange={setSection} label="Admin section" options={sections.map(([id, l]) => [id, l])} />
         {needsGuild && guildId && <span className="muted admin-scope">for {guildName}</span>}
+        <div className="spacer" />
+        <RestartButton tools={tools} />
       </div>
       {note && (
         <div className="admin-note" role="status">
@@ -59,11 +67,15 @@ export function AdminView({ guildId, guildName }: { guildId: string | null; guil
       ) : section === "history" ? (
         <HistoryAdmin key={guildId} guildId={guildId!} tools={tools} />
       ) : section === "backups" ? (
-        <BackupsAdmin tools={tools} />
+        <BackupsAdmin tools={tools} isOwner={isOwner} />
       ) : section === "settings" ? (
         <SettingsAdmin tools={tools} />
-      ) : (
+      ) : section === "permissions" ? (
         <PermissionsAdmin tools={tools} />
+      ) : section === "audit" ? (
+        <AuditAdmin />
+      ) : (
+        <ConsoleAdmin />
       )}
       {spec && <Confirm spec={spec} onClose={close} />}
     </div>

@@ -1,31 +1,35 @@
 import { useState } from "react";
-import { Power, Save } from "lucide-react";
-import { adminApi, api } from "../../api";
+import { Power, Save, X } from "lucide-react";
+import { adminApi } from "../../api";
 import type { Setting, SettingValue } from "../../types";
 import type { AdminTools } from "./AdminView";
 import { useLoad } from "./common";
+import { RestartButton } from "./RestartButton";
 
-/** A setting's value as the form holds it: ID lists as comma-separated text. */
-const toDraft = (s: Setting): string | boolean =>
-  s.kind === "bool" ? !!s.value : Array.isArray(s.value) ? s.value.join(", ") : String(s.value ?? "");
+type Draft = string | boolean | string[];
+const ID_RE = /^\d{15,21}$/;
 
-function fromDraft(s: Setting, draft: string | boolean): SettingValue {
-  if (s.kind === "bool") return draft as boolean;
-  if (s.kind === "ids") return String(draft).split(/[\s,]+/).filter(Boolean);
+/** A setting's value as the form holds it: numbers as text, ID lists as arrays. */
+const toDraft = (s: Setting): Draft =>
+  s.kind === "bool" ? !!s.value : Array.isArray(s.value) ? s.value.map(String) : String(s.value ?? "");
+
+function fromDraft(s: Setting, draft: Draft): SettingValue {
   if (s.kind.startsWith("int:")) return Number(draft);
-  return draft as string;
+  return draft;
 }
 
+const same = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Every setting in config.json (owner only). */
 export function SettingsAdmin({ tools }: { tools: AdminTools }) {
   const settings = useLoad(() => adminApi.settings(), []);
-  const [edits, setEdits] = useState<Record<string, string | boolean>>({});
+  const [edits, setEdits] = useState<Record<string, Draft>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restartNeeded, setRestartNeeded] = useState(false);
-  const [restarting, setRestarting] = useState(false);
 
   const all = settings.data?.groups.flatMap((g) => g.items) ?? [];
-  const changed = all.filter((s) => s.key in edits && edits[s.key] !== toDraft(s));
+  const changed = all.filter((s) => s.key in edits && !same(edits[s.key], toDraft(s)));
 
   const save = async () => {
     setSaving(true);
@@ -44,42 +48,6 @@ export function SettingsAdmin({ tools }: { tools: AdminTools }) {
       setSaving(false);
     }
   };
-
-  const restart = async () => {
-    let playing: string[] = [];
-    try {
-      playing = (await adminApi.settings()).playing;
-    } catch {
-      // ask anyway
-    }
-    tools.confirm({
-      title: "Restart YoBot?",
-      danger: true,
-      body: (
-        <>
-          {playing.length > 0 && (
-            <p><strong>Music is playing in {playing.join(", ")}.</strong> It stops, and the queue is lost.</p>
-          )}
-          <p>The bot goes offline for a few seconds and starts again. Everyone using this page is logged out, you included.</p>
-        </>
-      ),
-      confirmLabel: "Restart",
-      onConfirm: async () => {
-        await adminApi.restart();
-        setRestarting(true);
-        waitForRestart();
-      },
-    });
-  };
-
-  if (restarting) {
-    return (
-      <div className="panel admin-restarting" aria-busy="true">
-        <img src="/yobot.png" alt="" className="boot-logo" />
-        <p>Restarting YoBot… This page reloads when it's back.</p>
-      </div>
-    );
-  }
 
   return (
     <div className="admin-stack">
@@ -112,9 +80,7 @@ export function SettingsAdmin({ tools }: { tools: AdminTools }) {
         <p className="muted admin-lead">
           {restartNeeded ? "Some saved settings wait for a restart." : "Settings marked “After restart” take effect the next time the bot starts."}
         </p>
-        <button type="button" className={`btn small ${restartNeeded ? "primary" : "ghost"}`} onClick={restart}>
-          <Power size={15} aria-hidden="true" /> Restart the bot
-        </button>
+        <RestartButton tools={tools} primary={restartNeeded} />
       </section>
 
       {changed.length > 0 && (
@@ -132,13 +98,11 @@ export function SettingsAdmin({ tools }: { tools: AdminTools }) {
   );
 }
 
-function Field({ setting: s, value, onChange }: {
-  setting: Setting; value: string | boolean; onChange: (v: string | boolean) => void;
-}) {
+function Field({ setting: s, value, onChange }: { setting: Setting; value: Draft; onChange: (v: Draft) => void }) {
   const id = `setting-${s.key}`;
   let input: React.ReactNode;
-  if (s.kind === "readonly") {
-    input = <span className="mono setting-readonly">{String(value)}</span>;
+  if (s.locked) {
+    input = <span className="setting-readonly mono">{String(value)}</span>;
   } else if (s.kind === "bool") {
     input = (
       <label className="switch">
@@ -156,51 +120,75 @@ function Field({ setting: s, value, onChange }: {
     const [min, max] = s.kind.split(":").slice(1).map(Number);
     input = <input id={id} type="number" className="input narrow" min={min} max={max} step={1} value={value as string}
                    onChange={(e) => onChange(e.target.value)} />;
+  } else if (s.kind === "ids") {
+    input = <IdList id={id} ids={value as string[]} names={s.names} onChange={onChange}
+                    noun={s.key === "music_channel_ids" ? "channel" : "server"} />;
   } else {
-    input = <input id={id} className={`input${s.kind === "ids" ? " mono" : ""}`} value={value as string} maxLength={s.kind === "ids" ? 1200 : 200}
-                   spellCheck={false} onChange={(e) => onChange(e.target.value)} />;
+    input = <input id={id} className="input" value={value as string} maxLength={200} spellCheck={false}
+                   onChange={(e) => onChange(e.target.value)} />;
   }
-  const names = s.kind === "ids" ? String(value).split(/[\s,]+/).filter(Boolean) : [];
   return (
     <div className="setting">
       <div className="setting-label">
         <label htmlFor={id}>{s.label}</label>
-        <span className={`chip small ${s.applies === "live" ? "live" : s.applies === "restart" ? "accent" : ""}`}>
-          {s.applies === "live" ? "Live" : s.applies === "restart" ? "After restart" : "Read-only"}
+        <span className={`chip small ${s.locked ? "" : s.applies === "live" ? "live" : "accent"}`}>
+          {s.locked ? "Read-only" : s.applies === "live" ? "Live" : "After restart"}
         </span>
       </div>
       {input}
-      {names.length > 0 && (
-        <div className="chips">
-          {names.map((n) => <span key={n} className="chip small">{s.names[n] ?? `Unknown (${n})`}</span>)}
-        </div>
-      )}
       <p className="muted setting-help">{s.help}</p>
     </div>
   );
 }
 
-/** Polls until the bot answers again (after it went away, or after a minute), then reloads to the login. */
-function waitForRestart() {
-  const started = Date.now();
-  let wentAway = false;
-  const poll = async () => {
-    try {
-      await api.me();
-    } catch (e) {
-      const status = (e as { status?: number }).status;
-      // 401: the bot is back (sessions don't survive a restart). Anything else: still down.
-      if (status === 401 && (wentAway || Date.now() - started > 4000)) {
-        location.reload();
-        return;
-      }
-      if (status !== 401) wentAway = true;
-    }
-    if (Date.now() - started > 120_000) {
-      location.reload();
+/** A list of Discord IDs as chips: type or paste an ID and press Enter to add it, × to remove one. */
+function IdList({ id, ids, names, noun, onChange }: {
+  id: string; ids: string[]; names: Record<string, string>; noun: string; onChange: (ids: string[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const add = () => {
+    const parts = text.split(/[\s,]+/).filter(Boolean);
+    if (!parts.length) return;
+    const bad = parts.find((p) => !ID_RE.test(p));
+    if (bad) {
+      setError(`“${bad}” isn't a Discord ID: copy it with Developer Mode on (right-click → Copy ID).`);
       return;
     }
-    window.setTimeout(poll, 2000);
+    const fresh = parts.filter((p) => !ids.includes(p));
+    if (!fresh.length) {
+      setError(`That ${noun} is already in the list.`);
+      return;
+    }
+    onChange([...ids, ...fresh]);
+    setText("");
+    setError(null);
   };
-  window.setTimeout(poll, 2500);
+
+  return (
+    <div className="idlist">
+      {ids.length > 0 && (
+        <ul className="idlist-chips">
+          {ids.map((i) => (
+            <li key={i} className="chip">
+              <span title={names[i] ? i : `YoBot can't see this ${noun} (yet)`}>
+                {names[i] ?? <>{noun === "server" ? "Server" : "Channel"} <span className="mono">{i}</span></>}
+              </span>
+              <button type="button" aria-label={`Remove ${names[i] ?? i}`} title="Remove"
+                      onClick={() => { onChange(ids.filter((x) => x !== i)); setError(null); }}><X size={13} /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="idlist-add">
+        <input id={id} className="input mono" value={text} inputMode="numeric" spellCheck={false} maxLength={400}
+               placeholder={`Paste a ${noun} ID and press Enter`}
+               onChange={(e) => { setText(e.target.value); setError(null); }}
+               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <button type="button" className="btn ghost small" disabled={!text.trim()} onClick={add}>Add</button>
+      </div>
+      {error && <p className="error-text setting-help">{error}</p>}
+    </div>
+  );
 }

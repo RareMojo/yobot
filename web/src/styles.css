@@ -430,3 +430,27 @@ input[type="checkbox"] { accent-color: var(--green); width: 16px; height: 16px; 
   .admin-list-meta { white-space: normal; }
   .admin-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
+
+.chip.danger { background: rgba(255, 107, 107, 0.16); color: #ff9a9a; }
+.audit-list li { align-items: flex-start; }
+.audit-list li.denied { box-shadow: inset 3px 0 0 var(--red); padding-left: 10px; }
+.audit-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.audit-details { color: var(--ink-2); font-size: 0.88rem; overflow-wrap: anywhere; }
+
+.idlist { display: flex; flex-direction: column; gap: 8px; }
+.idlist-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.idlist-chips .chip { padding: 4px 6px 4px 11px; gap: 4px; white-space: normal; }
+.idlist-chips button { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.idlist-chips button:hover { background: rgba(255, 255, 255, 0.1); color: var(--ink); }
+.idlist-add { display: flex; gap: 8px; }
+.idlist-add .input { flex: 1; }
+
+.console-filter { width: 180px; padding: 6px 10px; font-size: 0.85rem; }
+.console {
+  height: min(65vh, 640px); overflow: auto; background: #05060c; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 12px 14px; font: 0.8rem/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; color: #c9cede;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.console .con-error { color: #ff8f8f; }
+.console .con-warn { color: #f5c76a; }
+.console .con-debug { color: var(--muted); }

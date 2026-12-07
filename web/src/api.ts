@@ -1,5 +1,5 @@
 import type {
-  Action, AdminPerson, AdminUser, Permissions, AdminPlay, BackupFile, BackupStatus, Guild, HistoryPage, PlayFilters, Settings,
+  Action, AdminPerson, AdminUser, AuditEntry, Permissions, AdminPlay, BackupFile, BackupStatus, Guild, HistoryPage, PlayFilters, Settings,
   SettingValue, SongInfo, Stats, Timeframe, TrashBatch, User,
 } from "./types";
 
@@ -89,10 +89,19 @@ export const adminApi = {
   saveSettings: (changes: Record<string, SettingValue>) =>
     post<{ ok: true; changed: string[]; restart_needed: string[] }>("/api/admin/settings", { changes }),
   restart: () => post<{ ok: true }>("/api/admin/restart", { confirm: true }),
+  overview: () => request<{ playing: string[]; is_owner: boolean; admin_restart_minutes: number }>("/api/admin/overview"),
+  console: (after: number) =>
+    request<{ lines: { n: number; text: string }[]; last: number }>(`/api/admin/console?after=${after}`),
 
   permissions: () => request<Permissions>("/api/admin/permissions"),
   addAdmin: (userId: string) => post<{ ok: true; admin: AdminUser }>("/api/admin/permissions/add", { user_id: userId }),
   removeAdmin: (userId: string) => post<{ ok: true }>(`/api/admin/permissions/${userId}/remove`),
+  audit: (deniedOnly: boolean, before?: number) => {
+    const params = new URLSearchParams();
+    if (deniedOnly) params.set("denied", "1");
+    if (before !== undefined) params.set("before", String(before));
+    return request<{ items: AuditEntry[]; more: boolean }>(`/api/admin/audit?${params}`);
+  },
 
   backups: () => request<BackupStatus>("/api/admin/backups"),
   remoteBackups: () => request<{ items: BackupFile[] }>("/api/admin/backups/remote").then((r) => r.items),
