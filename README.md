@@ -145,6 +145,7 @@ Settings live in `configs/config.json`. This file is gitignored.
 | `media_volume` | Default volume, 0–100 (also set by `/volume`) |
 | `music_channel_ids` | Text channels where music commands are allowed |
 | `guild_whitelist` | Servers the bot may stay in. It leaves any other server it is added to |
+| `admin_ids` | Discord user IDs that may use the web UI's [Admin page](#admin-page) besides you (default none). Add them on the page's **Permissions** section or here |
 | `web_enabled` | Run the music web UI (also needs `DISCORD_CLIENT_SECRET` in `.env`) |
 | `web_host`, `web_port` | Where the web UI listens. Keep `127.0.0.1` and let a tunnel reach it |
 | `web_public_url` | The address people open, e.g. `https://music.example.com`. Login redirects go to `<web_public_url>/auth/callback` |
@@ -200,9 +201,21 @@ Sessions are kept in memory, so restarting the bot logs everyone out. The built 
 
 <br>
 
+## Admin page
+
+The bot's owner (`owner_id` in `configs/config.json`) and the admins they approve get an **Admin** tab in the web UI. Nobody else sees it, and the server refuses its requests from anyone else. **Stats** and **History** act on the server picked in the top bar; **Backups** and **Settings** are for the whole bot.
+
+- **Stats:** download the music plays/likes/skips or the command uses as CSV files; delete everything recorded between two days (count first, then delete); erase one person's data in that server; reset the counts of one command or all of them. These deletions are permanent, so make a backup first if you might want the data back.
+- **History:** filter the plays by title words, who requested them and days, then delete single plays, the ones you tick (up to 500 at a time) or every match. The likes and skips made while a deleted song played go with it. Deleted plays stay under **Recently deleted** for 7 days, where **Restore** puts them back.
+- **Backups:** when the next scheduled backup runs and how the last one went, **Back up now**, and the copies on the bot's machine (download, restore, delete). With `backup_remote` set, **Show** lists the copies there too (restore, delete). A restore first checks the copy (it must open, pass SQLite's integrity check and hold the stats), shows what it holds, and asks you to type `restore`. It then backs up the current stats and copies the backup into the live database, so the bot keeps running and you can undo it by restoring that new backup.
+- **Permissions:** who can use the page. The owner adds an admin by their Discord user ID (Developer Mode → right-click them → Copy User ID) and can remove them again; the list is saved as `admin_ids` in `configs/config.json`, so it can also be edited there (restart after editing the file). Admins get everything on the page, restart included, except adding or removing admins; they see the list read-only.
+- **Settings:** every option in `configs/config.json` except `owner_id` (change that in the file) and `admin_ids` (see Permissions). **Live** ones take effect when you save; **After restart** ones the next time the bot starts. **Restart the bot** stops it and starts it again (it warns you if music is playing); the page reloads when it's back, and everyone has to log in again because sessions don't survive a restart. The restart needs no `sudo`: the bot starts itself again in the same process, so systemd keeps it running.
+
+<br>
+
 ## Backups
 
-The play history, likes and command stats all live in `data/server_stats.db`. The bot copies it into `data/backups` every `backup_interval_hours` (6 by default) and keeps the newest `backup_keep` (28, about a week). The copies are taken with SQLite's backup API, so they are consistent even while the bot is writing, and each one is checked before it is kept. A copy on the same SD card won't survive the card dying, so set `backup_remote` to send every copy to Google Drive (or any other storage [rclone](https://rclone.org/) supports) too. `/backup` (owner only) makes a copy right away and tells you how it went; the log has a line for every backup.
+The play history, likes and command stats all live in `data/server_stats.db`. The bot copies it into `data/backups` every `backup_interval_hours` (6 by default) and keeps the newest `backup_keep` (28, about a week). The copies are taken with SQLite's backup API, so they are consistent even while the bot is writing, and each one is checked before it is kept. A copy on the same SD card won't survive the card dying, so set `backup_remote` to send every copy to Google Drive (or any other storage [rclone](https://rclone.org/) supports) too. `/backup` (owner only) or **Back up now** on the [Admin page](#admin-page) makes a copy right away and tells you how it went; the log has a line for every backup.
 
 ### Sending backups to Google Drive
 Do this once on the machine that runs the bot (the commands are for a Raspberry Pi with no screen):
@@ -228,6 +241,7 @@ rclone's guide: [Making your own client_id](https://rclone.org/drive/#making-you
 rclone keeps its login in `~/.config/rclone/rclone.conf` of the user the bot runs as. Treat that file like a password. Copies older than `backup_remote_keep_days` (30) are deleted from Drive; the newest copies in `data/backups` are never touched by that.
 
 ### Restoring a backup
+The [Admin page](#admin-page) restores a backup in a few clicks while the bot runs. To do it by hand (for example when the bot won't start):
 1. Pick a copy. Local ones: `ls data/backups`. On Drive: `rclone lsl gdrive:YoBot/backups`, then download one with `rclone copy gdrive:YoBot/backups/server_stats-20261207-120000Z.db .` (the name is the backup time in UTC).
 2. Check it: `venv/bin/python -c "import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0])" server_stats-20261207-120000Z.db` should print `ok`.
 3. Stop the bot: `sudo systemctl stop yobot` (or close it on Windows).
@@ -324,7 +338,7 @@ SD cards wear out, and a big system upgrade can be what finishes one off. Keep a
 | `utils/charts.py` | Stats charts, rendered in a worker process so playback never stutters |
 | `utils/config.py`, `utils/discord_helpers.py` | Config schema and updates; embeds, formatting, joining voice |
 | `utils/terminal_cmds.py` | Console commands (one table, `COMMANDS`) |
-| `cogs/Web/` | Web UI server (aiohttp on the bot's event loop): Discord login (`auth.py`), REST + WebSocket API and access rules (`web_server.py`), song lookups and MP3 streams for the browser player (`web_audio.py`), start/stop (`web_cog.py`) |
+| `cogs/Web/` | Web UI server (aiohttp on the bot's event loop): Discord login (`auth.py`), REST + WebSocket API and access rules (`web_server.py`), song lookups and MP3 streams for the browser player (`web_audio.py`), start/stop (`web_cog.py`), and the owner's admin page: its routes and settings (`admin.py`) and its SQL, including the deleted-plays trash (`admin_data.py`) |
 | `web/` | The React + TypeScript frontend (Vite). `web/dist` is the built page the bot serves |
 | `cogs/Backup/` | Stats database backups: copy, check, rotate and rclone upload (`backup.py`), the schedule and `/backup` (`backup_cog.py`) |
 

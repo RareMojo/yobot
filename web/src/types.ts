@@ -2,6 +2,10 @@ export interface User {
   id: string;
   name: string;
   avatar: string | null;
+  /** The bot's owner: the admin page, and the only one who can add admins. */
+  is_owner?: boolean;
+  /** The owner or an approved admin: gets the admin page. */
+  is_admin?: boolean;
 }
 
 export interface Guild {
@@ -117,4 +121,88 @@ export interface Stats {
   top_listeners: (Person & { count: number; listening_seconds: number })[];
   /** [day of week (0 = Sunday), hour, count] in UTC */
   activity_utc: [number, number, number][];
+}
+
+// ---------------------------------------------------------------- admin page
+export interface AdminPlay {
+  id: number;
+  title: string;
+  url: string;
+  speed: number;
+  duration: number | null;
+  played_at: string | null;
+  source: "discord" | "web";
+  requester: Person;
+}
+
+export interface PlayFilters {
+  q: string;
+  user: string;
+  /** ISO times (UTC) or "" */
+  start: string;
+  end: string;
+}
+
+export interface TrashBatch {
+  id: number;
+  description: string;
+  plays: number;
+  rows: number;
+  deleted_at: string | null;
+}
+
+export interface AdminPerson extends Person {
+  music: number;
+  commands: number;
+}
+
+export interface BackupFile {
+  name: string;
+  size: number;
+  time: string;
+}
+
+export interface BackupStatus {
+  local: BackupFile[];
+  remote: string | null;
+  rclone: boolean;
+  enabled: boolean;
+  interval_hours: number;
+  keep: number;
+  remote_keep_days: number;
+  next_run: string | null;
+  last: { time: string; ok: boolean; message: string } | null;
+}
+
+export interface AdminUser {
+  id: string;
+  /** null when the bot can't see this account (it shares no server with it). */
+  name: string | null;
+  avatar: string | null;
+}
+
+export interface Permissions {
+  owner: AdminUser;
+  admins: AdminUser[];
+  /** Only the owner can add or remove admins. */
+  can_edit: boolean;
+}
+
+export type SettingValue = string | number | boolean | string[];
+
+export interface Setting {
+  key: string;
+  label: string;
+  /** text, bool, readonly, ids, int:min:max, choice:a|b */
+  kind: string;
+  applies: "live" | "restart" | "readonly";
+  help: string;
+  value: SettingValue;
+  names: Record<string, string>;
+}
+
+export interface Settings {
+  groups: { title: string; items: Setting[] }[];
+  other: Record<string, unknown>;
+  playing: string[];
 }

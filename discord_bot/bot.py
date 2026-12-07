@@ -42,6 +42,7 @@ class Bot(commands.Bot):
         super().__init__(command_prefix=self.config.get("prefix"), intents=intents)
         self.log.debug("Bot initialized.")
         self.running = True
+        self.restart_requested = False  # set by the admin page; main.py then starts the bot again
 
     async def start_bot(self):
         """Loads the cogs and runs the bot until it is closed (terminal `exit`, Ctrl+C)."""

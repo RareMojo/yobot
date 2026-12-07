@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChartColumn, CircleAlert, Headphones, Heart, History as HistoryIcon, LogOut, Radio, RadioTower, Undo2, WifiOff } from "lucide-react";
+import { ChartColumn, CircleAlert, Headphones, Heart, History as HistoryIcon, LogOut, Radio, RadioTower, Shield, Undo2, WifiOff } from "lucide-react";
 import { api, ApiError } from "./api";
 import type { Action, Guild, PlayerState, User } from "./types";
 import { useBrowserPlayer, useListenAlong } from "./useBrowserPlayer";
@@ -11,11 +11,13 @@ import { QueueList } from "./components/QueueList";
 import { History } from "./components/History";
 import { StatsView } from "./components/StatsView";
 import { Avatar, Toggle } from "./components/common";
+import { AdminView } from "./components/admin/AdminView";
 
 const GUILD_KEY = "yobot.guild";
-const TABS = [["player", "Player", Radio], ["stats", "Stats", ChartColumn]] as const;
+const TABS = [["player", "Player", Radio], ["stats", "Stats", ChartColumn], ["admin", "Admin", Shield]] as const;
 type Tab = (typeof TABS)[number][0];
 
+/** Shell shows Admin only to the owner and admins (and the server refuses anyone else). */
 function tabFromHash(): Tab {
   const hash = location.hash.slice(1);
   return TABS.some(([id]) => id === hash) ? (hash as Tab) : "player";
@@ -156,9 +158,9 @@ function Shell({ user, guilds, guildId, chooseGuild, tab, setTab, live, act, toa
               )}
             </div>
           )}
-          {guildId && (
+          {(guildId || user.is_admin) && (
             <nav className="tabs" aria-label="Sections">
-              {TABS.map(([id, label, Icon]) => (
+              {TABS.filter(([id]) => id === "admin" ? user.is_admin : guildId).map(([id, label, Icon]) => (
                 <button key={id} type="button" className={tab === id ? "active" : ""}
                         aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
                   <Icon size={16} aria-hidden="true" /> {label}
@@ -182,7 +184,9 @@ function Shell({ user, guilds, guildId, chooseGuild, tab, setTab, live, act, toa
       </header>
 
       <main className="content">
-        {!guildId ? (
+        {tab === "admin" && user.is_admin ? (
+          <AdminView guildId={guildId} guildName={guild?.name ?? ""} />
+        ) : !guildId ? (
           <div className="panel"><p className="muted">You aren't in any server with YoBot.</p></div>
         ) : tab === "stats" ? (
           <StatsView guildId={guildId} />

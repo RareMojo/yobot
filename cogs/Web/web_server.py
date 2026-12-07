@@ -326,7 +326,11 @@ async def logout(request: web.Request):
 
 # -------------------------------------------------------------------- api routes
 async def me(request: web.Request):
-    return web.json_response({"user": current_user(request).to_json()})
+    state: WebState = request.app[KEY_WEB]
+    user = current_user(request)
+    from cogs.Web.admin import is_admin, is_owner  # admin imports this module
+    return web.json_response({"user": user.to_json(), "is_owner": is_owner(state.bot, user),
+                              "is_admin": is_admin(state.bot, user)})
 
 
 async def guilds(request: web.Request):
@@ -728,6 +732,8 @@ def create_app(bot, oauth: DiscordOAuth, sessions: SessionStore, music_cog_gette
     app.router.add_get("/api/guilds/{guild_id}/listen", listen)
     app.router.add_post("/api/guilds/{guild_id}/web-plays", record_web_play)
     app.router.add_post("/api/guilds/{guild_id}/{action}", action)
+    from cogs.Web.admin import add_admin_routes  # imports this module, so not at the top
+    add_admin_routes(app, bot)
     _static_routes(app, dist)
 
     async def on_shutdown(app):

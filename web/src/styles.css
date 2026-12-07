@@ -342,3 +342,91 @@ a.row-title:hover { text-decoration: underline; }
 .tile { min-height: 0; padding: 16px; }
 @media (max-width: 900px) { .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tile-value { font-size: 1.4rem; } }
+
+/* ---------------------------------------------------------------- admin */
+.btn.danger { background: var(--red); color: #2a0606; }
+.btn.danger:hover:not(:disabled) { background: #ff8686; }
+a.icon-btn { text-decoration: none; }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.86em; overflow-wrap: anywhere; }
+.error-text { color: var(--red); }
+
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field.grow { flex: 1 1 220px; }
+.field-label { font-size: 0.78rem; font-weight: 650; color: var(--muted); }
+.input {
+  background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 11px;
+  color: var(--ink); font-size: 0.92rem; outline: none; color-scheme: dark;
+}
+.input:focus, .input:focus-within { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(157, 123, 255, 0.2); }
+.input.narrow { max-width: 140px; }
+.input.with-icon { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.input.with-icon input { flex: 1; background: none; border: 0; outline: none; color: var(--ink); padding: 0; font-size: 0.92rem; }
+select.input option { background: var(--panel); }
+
+.admin { display: flex; flex-direction: column; gap: 20px; }
+.admin-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.admin-head h1 { font-size: 1.5rem; }
+.admin-scope { font-size: 0.9rem; }
+.admin-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.admin-stack { display: flex; flex-direction: column; gap: 20px; }
+.admin-lead { margin: -8px 0 14px; font-size: 0.88rem; }
+.admin-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.admin-form { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 14px; }
+.admin-checks { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 0.9rem; }
+.admin-checks label, .admin-check-all { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+input[type="checkbox"] { accent-color: var(--green); width: 16px; height: 16px; }
+.admin-bulk { padding: 10px 0; border-top: 1px solid var(--line); margin-bottom: 4px; }
+.admin-check-all { font-size: 0.85rem; color: var(--ink-2); margin-right: auto; }
+.admin-more { margin-top: 12px; }
+
+.admin-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.admin-list li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.admin-list li:first-child { border-top: 0; }
+.admin-list li.selected { background: rgba(157, 123, 255, 0.07); }
+.admin-list-main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.admin-list-meta { font-size: 0.8rem; white-space: nowrap; }
+.admin-plays li { padding: 8px 4px; }
+.admin-play-title { text-decoration: none; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.admin-play-title:hover { text-decoration: underline; }
+.admin-play-meta { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; flex-wrap: wrap; }
+.admin-counts { margin: 4px 0 0; padding-left: 20px; }
+
+.admin-facts { display: grid; gap: 8px; margin: 0 0 14px; }
+.admin-facts > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; font-size: 0.9rem; }
+.admin-facts dt { color: var(--muted); font-weight: 600; }
+.admin-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.admin-note {
+  display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border-radius: var(--radius-sm);
+  background: rgba(95, 204, 122, 0.12); border: 1px solid rgba(95, 204, 122, 0.35); color: var(--ink);
+}
+.admin-note > svg { color: var(--green-2); flex-shrink: 0; }
+.admin-note span { flex: 1; }
+
+.settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px 24px; }
+.setting { display: flex; flex-direction: column; gap: 6px; }
+.setting-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 650; font-size: 0.92rem; }
+.setting-help { margin: 0; font-size: 0.8rem; }
+.setting-readonly { padding: 8px 0; }
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.9rem; padding: 6px 0; }
+.admin-savebar {
+  position: sticky; bottom: 16px; z-index: 20; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px 12px 18px; border-radius: var(--radius-sm); background: var(--panel-2);
+  border: 1px solid var(--line-2); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); font-weight: 600;
+}
+.admin-restarting { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 48px 22px; text-align: center; }
+
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(4, 5, 12, 0.7); backdrop-filter: blur(3px); }
+.modal { width: min(460px, 100%); background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--radius); padding: 22px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6); display: flex; flex-direction: column; gap: 14px; }
+.modal-title { display: flex; align-items: center; gap: 8px; font-size: 1.15rem; }
+.modal-title svg { color: var(--red); }
+.modal-body p { margin: 0 0 8px; color: var(--ink-2); }
+.modal-body p:last-child { margin-bottom: 0; }
+.modal code { font-size: 0.9em; background: var(--bg-2); padding: 1px 6px; border-radius: 6px; color: var(--ink); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+@media (max-width: 860px) { .admin-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) {
+  .admin-list-meta { white-space: normal; }
+  .admin-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

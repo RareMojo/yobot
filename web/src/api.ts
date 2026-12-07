@@ -1,4 +1,7 @@
-import type { Action, Guild, HistoryPage, SongInfo, Stats, Timeframe, User } from "./types";
+import type {
+  Action, AdminPerson, AdminUser, Permissions, AdminPlay, BackupFile, BackupStatus, Guild, HistoryPage, PlayFilters, Settings,
+  SettingValue, SongInfo, Stats, Timeframe, TrashBatch, User,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -25,7 +28,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const POST_HEADERS = { "Content-Type": "application/json", "X-Requested-With": "yobot" };
 
 export const api = {
-  me: () => request<{ user: User }>("/api/me").then((r) => r.user),
+  me: () => request<{ user: User; is_owner?: boolean; is_admin?: boolean }>("/api/me")
+    .then((r) => ({ ...r.user, is_owner: !!r.is_owner, is_admin: !!r.is_admin })),
   guilds: () => request<{ guilds: Guild[] }>("/api/guilds").then((r) => r.guilds),
   logout: () => request("/auth/logout", { method: "POST", headers: POST_HEADERS }),
   history: (guildId: string, mine: boolean, query: string, before?: number) => {
@@ -63,4 +67,64 @@ export const api = {
       headers: POST_HEADERS,
       body: JSON.stringify(body ?? {}),
     }),
+};
+
+const post = <T>(path: string, body?: object) =>
+  request<T>(path, { method: "POST", headers: POST_HEADERS, body: JSON.stringify(body ?? {}) });
+
+const filterParams = (f: PlayFilters, before?: number) => {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(f)) if (value) params.set(key, value);
+  if (before !== undefined) params.set("before", String(before));
+  return params;
+};
+
+type Where = "local" | "remote";
+type RangeBody = { tables: ("music" | "commands")[]; start: string | null; end: string | null };
+type Counts = { music?: number; commands?: number };
+
+/** The owner-only admin page. */
+export const adminApi = {
+  settings: () => request<Settings>("/api/admin/settings"),
+  saveSettings: (changes: Record<string, SettingValue>) =>
+    post<{ ok: true; changed: string[]; restart_needed: string[] }>("/api/admin/settings", { changes }),
+  restart: () => post<{ ok: true }>("/api/admin/restart", { confirm: true }),
+
+  permissions: () => request<Permissions>("/api/admin/permissions"),
+  addAdmin: (userId: string) => post<{ ok: true; admin: AdminUser }>("/api/admin/permissions/add", { user_id: userId }),
+  removeAdmin: (userId: string) => post<{ ok: true }>(`/api/admin/permissions/${userId}/remove`),
+
+  backups: () => request<BackupStatus>("/api/admin/backups"),
+  remoteBackups: () => request<{ items: BackupFile[] }>("/api/admin/backups/remote").then((r) => r.items),
+  runBackup: () => post<{ ok: boolean; message: string }>("/api/admin/backups/run"),
+  downloadUrl: (name: string) => `/api/admin/backups/${encodeURIComponent(name)}/download`,
+  checkBackup: (name: string, where: Where) =>
+    post<{ ok: true; counts: Record<string, number> }>(`/api/admin/backups/${encodeURIComponent(name)}/check`, { where }),
+  restoreBackup: (name: string, where: Where) =>
+    post<{ ok: true; safety: string }>(`/api/admin/backups/${encodeURIComponent(name)}/restore`, { where, confirm: name }),
+  deleteBackup: (name: string, where: Where) =>
+    post<{ ok: true }>(`/api/admin/backups/${encodeURIComponent(name)}/delete`, { where }),
+
+  plays: (guildId: string, f: PlayFilters, before?: number) =>
+    request<{ items: AdminPlay[]; more: boolean; total: number }>(`/api/admin/guilds/${guildId}/plays?${filterParams(f, before)}`),
+  deletePlays: (guildId: string, ids: number[]) =>
+    post<{ ok: true; plays: number; rows: number }>(`/api/admin/guilds/${guildId}/plays/delete`, { ids }),
+  deleteMatching: (guildId: string, f: PlayFilters, expect: number) =>
+    post<{ ok: true; plays: number; rows: number }>(`/api/admin/guilds/${guildId}/plays/delete-matching`, { ...f, expect }),
+  trash: (guildId: string) => request<{ items: TrashBatch[] }>(`/api/admin/guilds/${guildId}/trash`).then((r) => r.items),
+  restoreTrash: (guildId: string, batchId: number) =>
+    post<{ ok: true; rows: number }>(`/api/admin/guilds/${guildId}/trash/${batchId}/restore`),
+
+  people: (guildId: string) => request<{ items: AdminPerson[] }>(`/api/admin/guilds/${guildId}/people`).then((r) => r.items),
+  erasePerson: (guildId: string, userId: string) =>
+    post<{ ok: true; music: number; commands: number }>(`/api/admin/guilds/${guildId}/people/${userId}/erase`),
+  commands: (guildId: string) =>
+    request<{ items: { name: string; count: number }[] }>(`/api/admin/guilds/${guildId}/commands`).then((r) => r.items),
+  resetCommands: (guildId: string, name?: string) =>
+    post<{ ok: true; deleted: number }>(`/api/admin/guilds/${guildId}/commands/reset`, name ? { name } : {}),
+  countRange: (guildId: string, body: RangeBody) =>
+    post<{ counts: Counts }>(`/api/admin/guilds/${guildId}/range/count`, body).then((r) => r.counts),
+  deleteRange: (guildId: string, body: RangeBody, expect: Counts) =>
+    post<{ ok: true; deleted: Counts }>(`/api/admin/guilds/${guildId}/range/delete`, { ...body, expect }),
+  exportUrl: (guildId: string, table: "music" | "commands") => `/api/admin/guilds/${guildId}/export/${table}.csv`,
 };

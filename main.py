@@ -1,4 +1,6 @@
 import asyncio
+import os
+import sys
 from pathlib import Path
 from discord_bot.build import BuildBot
 from utils.config import make_filepaths
@@ -43,13 +45,19 @@ async def main():
             await bot.start_bot()  # cleans up after itself, also on Ctrl+C
         except Exception as e:
             bot.log.error(f"Unexpected error: {str(e)}")
+        return getattr(bot, "restart_requested", False)
     else:
         print("Bot failed to build or start.")
         input("Press ENTER to EXIT.")
+    return False
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        restart = asyncio.run(main())
     except KeyboardInterrupt:
-        pass  # Ctrl+C: start_bot() has already shut down cleanly
+        restart = False  # Ctrl+C: start_bot() has already shut down cleanly
+    if restart:
+        # Restart from the admin page: run this script again in the same process, so
+        # whatever started the bot (systemd, start.bat) keeps tracking it.
+        os.execv(sys.executable, [sys.executable, *sys.argv])
