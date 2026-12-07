@@ -43,6 +43,13 @@ CONFIG_SCHEMA = [
     ("web_host", "127.0.0.1"),
     ("web_port", 8080),
     ("web_public_url", "http://localhost:8080"),
+    # Stats database backups (cogs/Backup): copies in data/backups, uploaded with rclone
+    # to backup_remote (e.g. "gdrive:YoBot/backups") when it is set.
+    ("backup_enabled", True),
+    ("backup_interval_hours", 6),
+    ("backup_keep", 28),
+    ("backup_remote", ""),
+    ("backup_remote_keep_days", 30),
 ]
 
 
