@@ -313,6 +313,7 @@ async def guild_state(request: web.Request):
 
 STATS_TIMEFRAMES = ("week", "month", "year", "all")
 HISTORY_PAGE = 50
+MAX_SEARCH_LENGTH = 100  # history search text beyond this is cut off
 
 
 def _person(guild, user_id, stored_name) -> dict:
@@ -333,7 +334,8 @@ def _flag(request: web.Request, name: str) -> bool:
 
 
 async def history(request: web.Request):
-    """Song requests, newest first: ?before=<id> pages back, ?mine=1 limits to you."""
+    """Song requests, newest first: ?before=<id> pages back, ?mine=1 limits to you,
+    ?q=<words> keeps titles containing every word."""
     state: WebState = request.app[KEY_WEB]
     user = current_user(request)
     guild, member = state.guild_for(user, _guild_id(request))
@@ -341,8 +343,10 @@ async def history(request: web.Request):
         before = int(request.query["before"]) if "before" in request.query else None
     except ValueError:
         raise ApiError(400, "Bad page.")
+    search = request.query.get("q", "")[:MAX_SEARCH_LENGTH]
     rows = await state.music.stats.history(guild.id, HISTORY_PAGE + 1, before,
-                                           member.id if _flag(request, "mine") else None, viewer_id=member.id)
+                                           member.id if _flag(request, "mine") else None, viewer_id=member.id,
+                                           search=search)
     items = [{"id": row["id"], "title": row["title"], "url": row["url"], "speed": row["speed"] or 1.0,
               "duration": row["duration"], "played_at": _utc_iso(row["timestamp"]), "liked": row["liked"],
               "requester": _person(guild, row["user_id"], row["user_name"])}

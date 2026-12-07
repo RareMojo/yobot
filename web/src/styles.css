@@ -182,6 +182,11 @@ button, input, select { font: inherit; color: inherit; }
 .search:focus-within { border-color: var(--green); }
 .search input { flex: 1; background: none; border: 0; padding: 13px 0; font-size: 16px; color: var(--ink); outline: none; }
 .search input::placeholder { color: var(--muted); }
+.search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.search-clear { display: grid; place-items: center; width: 28px; height: 28px; margin-right: -6px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.search-clear:hover, .search-clear:focus-visible { background: var(--panel-2); color: var(--ink); }
+.history-search { margin-bottom: 14px; }
+.history-search input { padding: 10px 0; }
 .request-row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
 .request-row .btn { flex: 1 0 140px; }
 .voice-hint { display: flex; gap: 8px; align-items: center; margin: 16px 0 0; color: var(--muted); font-size: 0.88rem; }

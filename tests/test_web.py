@@ -387,6 +387,25 @@ async def test_history_pages_and_filters(env, monkeypatch):
     assert (await env.client.get(f"/api/guilds/{env.other.id}/history", headers=env.cookies)).status == 404
 
 
+async def test_history_search(env):
+    await seed(env)
+    await env.stats.record(env.guild.id, env.member, {"title": "100% Pure_Lofi", "webpage_url": "p"}, 1.0, "request")
+    url = f"/api/guilds/{env.guild.id}/history"
+
+    async def titles(query: str) -> list[str]:
+        page = await (await env.client.get(url, params={"q": query}, headers=env.cookies)).json()
+        return [i["title"] for i in page["items"]]
+
+    assert await titles("song") == ["Song 2", "Song 1", "Song 0"]  # case doesn't matter
+    assert await titles("  one   SLOW ") == ["Slow one"]  # every word, any order
+    assert await titles("100%") == ["100% Pure_Lofi"] and await titles("%") == ["100% Pure_Lofi"]
+    assert await titles("g_0") == [] and await titles("pure_lofi") == ["100% Pure_Lofi"]  # _ isn't a wildcard
+    assert await titles("other server") == []  # another guild's songs stay out
+    assert await titles("") == ["100% Pure_Lofi", "Slow one", "Song 2", "Song 1", "Song 0"]
+    mine = await (await env.client.get(url, params={"q": "o", "mine": "1"}, headers=env.cookies)).json()
+    assert [i["title"] for i in mine["items"]] == ["100% Pure_Lofi", "Song 2", "Song 1", "Song 0"]
+
+
 async def test_stats(env):
     await seed(env)
     url = f"/api/guilds/{env.guild.id}/stats"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Heart, History as HistoryIcon, Play } from "lucide-react";
+import { Heart, History as HistoryIcon, Play, Search, X } from "lucide-react";
 import { api } from "../api";
 import type { Action, HistoryItem, PlayerState } from "../types";
 import { dayHeading, formatTime, SPEED_NAMES, timeOfDay, youtubeThumb } from "../format";
@@ -14,6 +14,8 @@ interface Props {
 
 export function History({ guildId, state, act, onError }: Props) {
   const [mine, setMine] = useState(false);
+  const [search, setSearch] = useState("");  // what's typed
+  const [query, setQuery] = useState("");    // what's searched: follows `search` once typing pauses
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -26,7 +28,7 @@ export function History({ guildId, state, act, onError }: Props) {
     const gen = before === undefined ? ++generation.current : generation.current;
     setLoading(true);
     try {
-      const page = await api.history(guildId, mine, before);
+      const page = await api.history(guildId, mine, query, before);
       if (gen !== generation.current) return;
       setItems((prev) => (before === undefined ? page.items : [...prev, ...page.items]));
       setMore(page.more);
@@ -36,23 +38,29 @@ export function History({ guildId, state, act, onError }: Props) {
     } finally {
       if (gen === generation.current) setLoading(false);
     }
-  }, [guildId, mine]);
+  }, [guildId, mine, query]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const next = search.trim();
+    const timer = setTimeout(() => setQuery(next), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // When a new song starts, add the newest plays on top without losing the scroll position.
   const current = state?.now_playing?.url ?? null;
   useEffect(() => {
     if (current === null) return;
     const gen = generation.current;
-    api.history(guildId, mine).then((page) => {
+    api.history(guildId, mine, query).then((page) => {
       if (gen !== generation.current) return;
       setItems((prev) => {
         const top = prev[0]?.id ?? 0;
         return [...page.items.filter((i) => i.id > top), ...prev];
       });
     }).catch(() => {});
-  }, [current, guildId, mine]);
+  }, [current, guildId, mine, query]);
 
   // Infinite scroll: load the next page when the end of the list comes into view.
   const sentinel = useRef<HTMLDivElement>(null);
@@ -90,9 +98,23 @@ export function History({ guildId, state, act, onError }: Props) {
         <h2>Play history</h2>
         <Toggle value={mine} onChange={setMine} options={[[false, "Everyone"], [true, "Just me"]]} label="Whose plays" />
       </div>
+      <div className="search history-search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" placeholder="Search past songs" value={search} maxLength={100}
+               aria-label="Search the play history" enterKeyHint="search"
+               onChange={(e) => setSearch(e.target.value)}
+               onKeyDown={(e) => { if (e.key === "Escape") setSearch(""); }} />
+        {search && (
+          <button type="button" className="search-clear" title="Clear search" aria-label="Clear search"
+                  onClick={() => setSearch("")}>
+            <X size={16} />
+          </button>
+        )}
+      </div>
       {error && <p className="error">{error}</p>}
-      {!error && !loading && items.length === 0 && (
-        <Empty icon={<HistoryIcon size={22} />} title={mine ? "You haven't requested anything yet" : "Nothing has been played yet"} />
+      {!error && !loading && items.length === 0 && (query
+        ? <Empty icon={<Search size={22} />} title={`No songs match “${query}”`}>Try fewer or different words.</Empty>
+        : <Empty icon={<HistoryIcon size={22} />} title={mine ? "You haven't requested anything yet" : "Nothing has been played yet"} />
       )}
       <ul className="rows history-rows">
         {items.map((item) => {

@@ -3,6 +3,8 @@ from typing import Optional
 
 from utils.db import Database, timeframe_filter
 
+MAX_SEARCH_WORDS = 8  # history search: words beyond this are ignored
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS music_actions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,15 +103,21 @@ class MusicStats:
         return where, params
 
     async def history(self, guild_id: int, limit: int = 50, before_id: Optional[int] = None,
-                      user_id: Optional[int] = None, viewer_id: Optional[int] = None) -> list[dict]:
+                      user_id: Optional[int] = None, viewer_id: Optional[int] = None,
+                      search: Optional[str] = None) -> list[dict]:
         """The guild's song requests, newest first (timestamps are UTC).
 
-        `liked` says whether `viewer_id` has liked that song in this guild.
+        `liked` says whether `viewer_id` has liked that song in this guild. `search` keeps
+        songs whose title contains every one of its words, in any order (case-insensitive).
         """
         where, params = self._filters(guild_id, 'all', user_id)
         if before_id is not None:
             where += " AND id < ?"
             params.append(before_id)
+        for word in (search or "").split()[:MAX_SEARCH_WORDS]:
+            escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where += " AND media_title LIKE ? ESCAPE '\\'"
+            params.append(f"%{escaped}%")
         rows = await self.db.afetchall(
             f"SELECT id, media_title, media_url, user_id, user_name, playback_speed, duration, timestamp, "
             f"EXISTS (SELECT 1 FROM music_actions l WHERE l.action = 'like' AND l.guild_id = m.guild_id "
