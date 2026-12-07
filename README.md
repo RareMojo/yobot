@@ -177,6 +177,8 @@ Anyone who can see a server's player can see its history and stats, and like son
 
 **Reaching it from the internet:** keep `web_host` at `127.0.0.1` and run a tunnel that gives you a fixed HTTPS address pointing at `http://localhost:8080`, for example a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on your own domain or an [ngrok](https://ngrok.com/) static domain. Set `web_public_url` to that `https://` address and register its `/auth/callback` redirect. Don't open the port on your router directly: the tunnel provides HTTPS, and login cookies are only marked secure on an `https://` URL.
 
+With a Cloudflare Tunnel, point the route's service at **`http://127.0.0.1:8080`**. Use `http`, not `https`: the bot speaks plain HTTP and the tunnel adds HTTPS, so an `https` service gives a 502 error. Use `127.0.0.1`, not `localhost`, which can resolve to the IPv6 address the bot doesn't listen on. A free Cloudflare rate-limiting rule on the `/api/` and `/auth/` paths (for example 40 requests per 10 seconds per IP, then block) stops floods before they reach the bot without getting in the way of normal use.
+
 Sessions are kept in memory, so restarting the bot logs everyone out. The built page (`web/dist`) is committed, so running the bot doesn't need Node.js.
 
 <br>
@@ -194,7 +196,7 @@ Logs are in `data/logs/`:
 | Music commands fail with a YouTube error | Update yt-dlp: `venv\Scripts\python -m pip install -U "yt-dlp[default]"`. YouTube changes often. Then try refreshing `cookies.txt` |
 | "No supported JavaScript runtime" | Install Deno and open a new terminal |
 | The bot joins voice but nobody hears it | Make sure `davey` is below 0.2 (`venv\Scripts\python -m pip show davey`) |
-| New slash commands don't show up | Type `reload` in the bot console |
+| New slash commands don't show up | Restart the bot (it syncs changed commands at startup) or type `reload` in the bot console. Discord can take a minute to show them |
 | A slash command fails with "Unknown interaction" or 503 | Usually Discord-side. Try again, and check [discordstatus.com](https://discordstatus.com) |
 
 ### Why Python 3.14?
@@ -209,6 +211,48 @@ When a discord.py release supports `davey` 0.2:
 
 ## Linux
 `start.sh` does the same as `start.bat`: it uses `python3.14`, rebuilds the `venv` if it was made with another Python version, creates a `.env` with `DISCORD_TOKEN` if there is none, installs `requirements.txt` and starts the bot. Install `ffmpeg` and `deno` first.
+
+### Running it as a service (e.g. on a Raspberry Pi)
+To keep the bot running without a terminal and start it at boot, run it under systemd. This is how YoBot runs on a Raspberry Pi 5 with Raspberry Pi OS Lite (64-bit).
+
+1. Install Python 3.14 and Deno for your user (Raspberry Pi OS ships an older Python and no Deno), then build the `venv`:
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ~/.local/bin/uv python install 3.14 --preview
+   curl -fsSL https://deno.land/install.sh | sh -s -- -y --no-modify-path
+   ln -sf ~/.deno/bin/deno ~/.local/bin/deno
+   cd ~/Code/YoBot
+   ~/.local/bin/python3.14 -m venv venv
+   venv/bin/pip install -r requirements.txt
+   ```
+2. Copy `.env`, `configs/` (and `data/` to keep your history) from your old install, and run `chmod 600 .env configs/*` so only you can read the secrets.
+3. Create `/etc/systemd/system/yobot.service` (change `mojo` and the paths to your user and folder):
+   ```ini
+   [Unit]
+   Description=YoBot Discord bot
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=mojo
+   WorkingDirectory=/home/mojo/Code/YoBot
+   Environment=PATH=/home/mojo/.local/bin:/usr/local/bin:/usr/bin:/bin
+   Environment=PYTHONUNBUFFERED=1
+   ExecStart=/home/mojo/Code/YoBot/venv/bin/python main.py
+   StandardInput=null
+   KillSignal=SIGINT
+   TimeoutStopSec=30
+   Restart=on-failure
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+4. `sudo systemctl daemon-reload && sudo systemctl enable --now yobot`
+
+Use `sudo systemctl restart yobot` to restart it and `journalctl -u yobot -f` to follow its log (`data/logs/latest.log` has it too). There is no console under systemd, so terminal commands such as `reload` aren't available; the bot syncs changed slash commands at startup instead. Don't start a second copy (`start.sh` or `start.bat` elsewhere) with the same token while the service runs.
+
+SD cards wear out, and a big system upgrade can be what finishes one off. Keep a copy of `.env`, `configs/` and `data/` somewhere else.
 
 <br>
 
