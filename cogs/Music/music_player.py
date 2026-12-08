@@ -658,12 +658,20 @@ class MusicPlayer:
                 return  # the buttons are already on it
             except discord.NotFound:
                 pass
-        self.player_message = await channel.send(embed=embed)
+        message = self.player_message = await channel.send(embed=embed)
+        # Adding the buttons takes a few seconds; the player may stop or move on
+        # meanwhile (clearing or replacing player_message). Work on the local
+        # message and give up quietly then: missing buttons never fail the song.
         for reaction in self.REACTIONS:
+            if self.player_message is not message:
+                break
             try:
-                await self.player_message.add_reaction(reaction)
+                await message.add_reaction(reaction)
             except discord.Forbidden:
                 log_error(self.bot, f"Missing permissions to add reactions in {channel.name}")
+                break
+            except discord.HTTPException as e:  # incl. NotFound: deleted meanwhile
+                log_debug(self.bot, f"Adding player buttons stopped: {e}")
                 break
 
     async def update_progress_bar(self, voice_client, video_info) -> None:

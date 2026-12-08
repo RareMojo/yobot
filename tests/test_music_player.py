@@ -276,6 +276,32 @@ async def test_progress_bar_uses_played_position(bot, player):
     assert 19 <= last_shown <= 24                                  # ~24 s played, not 52
 
 
+async def test_player_buttons_survive_the_message_going_away(bot, player):
+    """The player may stop while the buttons are being added; that must not fail the song."""
+    del player.create_player_embed  # use the real one
+    player.build_embed = MagicMock()
+    channel = make_channel()
+
+    def cleared_meanwhile(reaction):  # e.g. the player stopped and deleted its message
+        player.player_message = None
+    message = SimpleNamespace(add_reaction=AsyncMock(side_effect=cleared_meanwhile))
+    channel.send.return_value = message
+    await player.create_player_embed(channel)
+    assert message.add_reaction.await_count == 1
+
+    response = SimpleNamespace(status=404, reason='Not Found')
+    message = SimpleNamespace(add_reaction=AsyncMock(side_effect=discord.NotFound(response, 'Unknown Message')))
+    channel.send.return_value = message
+    await player.create_player_embed(channel)
+    assert message.add_reaction.await_count == 1 and player.player_message is message
+
+    message = SimpleNamespace(add_reaction=AsyncMock())
+    channel.send.return_value = message
+    player.player_message = None
+    await player.create_player_embed(channel)
+    assert message.add_reaction.await_count == len(player.REACTIONS)
+
+
 async def test_change_speed_guards(bot, player):
     info = song('one')
     old = SimpleNamespace(position=10.0)
