@@ -216,6 +216,11 @@ button, input, select { font: inherit; color: inherit; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .row { display: flex; align-items: center; gap: 14px; padding: 10px 8px; margin: 0 -8px; border-radius: 12px; transition: background 0.15s; }
 .row:hover { background: rgba(255, 255, 255, 0.035); }
+/* Up next keeps the height of the request box beside it (height 0 so it never grows the row,
+   min-height 100% so it fills it) and scrolls its list; one column caps it instead. */
+.queue { display: flex; flex-direction: column; align-self: stretch; height: 0; min-height: 100%; }
+.queue > .rows, .queue > .empty { flex: 1; min-height: 0; overflow-y: auto; }
+.queue > .rows { padding: 0 8px; margin: 0 -8px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; overscroll-behavior: contain; }
 .row-index { width: 1.6em; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 .thumb { width: 64px; height: 40px; border-radius: 8px; object-fit: cover; flex-shrink: 0; background: var(--panel-2); }
 .thumb.small { width: 48px; height: 30px; border-radius: 6px; }
@@ -319,6 +324,7 @@ a.row-title:hover { text-decoration: underline; }
 }
 @media (max-width: 720px) {
   .columns { grid-template-columns: minmax(0, 1fr); }
+  .queue { height: auto; min-height: 0; max-height: 420px; }
   .topbar-inner { flex-wrap: wrap; gap: 10px 14px; }
   .tabs { order: 5; width: 100%; }
   .tabs button { flex: 1; justify-content: center; }
