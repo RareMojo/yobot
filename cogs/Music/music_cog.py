@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from typing import Optional
 
@@ -13,6 +14,10 @@ from utils.logger import log_debug, log_error
 
 NOT_IN_VOICE = "You need to be in a voice channel to use this command!"
 NOT_IN_MUSIC_CHAT = "You need to type in the music chat to use this command!"
+# After the bot leaves voice, how long to wait for discord.py's automatic
+# reconnect before treating it as a real disconnect (seconds).
+RECONNECT_GRACE = 10.0
+RECONNECT_POLL = 0.5
 
 
 class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from the internet with various effects."):
@@ -295,10 +300,28 @@ class MusicCog(commands.Cog, name="MusicCog", description="Streams audio from th
     # ------------------------------------------------------------- lifecycle
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
-        """Stops the player when the bot leaves (or is kicked from) voice."""
+        """Stops the player when the bot leaves (or is kicked from) voice.
+
+        When the voice connection drops, discord.py leaves the channel for a
+        moment and rejoins, and its audio thread holds the song until then.
+        So the player stops only if the bot hasn't rejoined within
+        RECONNECT_GRACE seconds; stopping at once would end the song and wipe
+        the queue on every network blip.
+        """
         if member == self.bot.user and before.channel and not after.channel:
+            guild = before.channel.guild
             # Look up without creating: a disconnect must not spawn a player.
-            player = self.music_manager.get(before.channel.guild.id)
+            if self.music_manager.get(guild.id) is None:
+                return
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + RECONNECT_GRACE
+            while loop.time() < deadline:
+                await asyncio.sleep(RECONNECT_POLL)
+                voice_client = getattr(guild, 'voice_client', None)
+                if voice_client is not None and voice_client.is_connected():
+                    log_debug(self.bot, f"Voice reconnected in '{guild.name}'; music keeps playing.")
+                    return
+            player = self.music_manager.get(guild.id)
             if player is not None:
                 await player.stop()
 

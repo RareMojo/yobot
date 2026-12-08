@@ -1,4 +1,5 @@
 """MusicCog: commands and reaction buttons go through the player API."""
+import asyncio
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
@@ -190,14 +191,37 @@ async def test_volume_command(cog, bot):
 
 
 # --------------------------------------------------------------- lifecycle
-async def test_voice_disconnect_stops_existing_player_only(cog, bot):
-    before = SimpleNamespace(channel=SimpleNamespace(guild=GUILD))
+@pytest.fixture
+def short_grace(monkeypatch):
+    monkeypatch.setattr(mc, 'RECONNECT_GRACE', 0.05)
+    monkeypatch.setattr(mc, 'RECONNECT_POLL', 0.01)
+
+
+async def test_voice_disconnect_stops_existing_player_only(cog, bot, short_grace):
+    guild = SimpleNamespace(id=GUILD.id, name=GUILD.name, voice_client=None)
+    before = SimpleNamespace(channel=SimpleNamespace(guild=guild))
     after = SimpleNamespace(channel=None)
     await cog.on_voice_state_update(bot.user, before, after)
     assert not cog.music_manager.players
     player = fake_player(cog)
     await cog.on_voice_state_update(bot.user, before, after)
     assert player.stop.await_count == 1
+
+
+async def test_voice_reconnect_keeps_the_music_playing(cog, bot, short_grace):
+    """discord.py leaves and rejoins voice when the connection drops; that must not stop the song."""
+    vc = SimpleNamespace(connected=False)
+    vc.is_connected = lambda: vc.connected
+    guild = SimpleNamespace(id=GUILD.id, name=GUILD.name, voice_client=vc)
+    player = fake_player(cog)
+    before = SimpleNamespace(channel=SimpleNamespace(guild=guild))
+    after = SimpleNamespace(channel=None)
+
+    async def rejoin():
+        await asyncio.sleep(0.02)
+        vc.connected = True
+    await asyncio.gather(cog.on_voice_state_update(bot.user, before, after), rejoin())
+    assert player.stop.await_count == 0
 
 
 async def test_guild_remove(cog, bot):
