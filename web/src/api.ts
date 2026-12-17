@@ -32,9 +32,10 @@ export const api = {
     .then((r) => ({ ...r.user, is_owner: !!r.is_owner, is_admin: !!r.is_admin })),
   guilds: () => request<{ guilds: Guild[] }>("/api/guilds").then((r) => r.guilds),
   logout: () => request("/auth/logout", { method: "POST", headers: POST_HEADERS }),
-  history: (guildId: string, mine: boolean, query: string, before?: number) => {
+  history: (guildId: string, mine: boolean, browser: boolean, query: string, before?: number) => {
     const params = new URLSearchParams();
     if (mine) params.set("mine", "1");
+    if (browser) params.set("browser", "1");
     if (query) params.set("q", query);
     if (before !== undefined) params.set("before", String(before));
     return request<HistoryPage>(`/api/guilds/${guildId}/history?${params}`);

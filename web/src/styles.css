@@ -86,6 +86,14 @@ button, input, select { font: inherit; color: inherit; }
 .panel > h2, .panel-head { margin-bottom: 16px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .panel-head h2 { display: flex; align-items: center; gap: 8px; }
+.panel-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.filter-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 12px;
+  background: var(--bg-2); border: 1px solid var(--line); color: var(--muted);
+  font-weight: 600; font-size: 0.85rem; cursor: pointer; white-space: nowrap;
+}
+.filter-toggle:hover { color: var(--ink); }
+.filter-toggle.on { background: var(--panel-2); color: var(--ink); border-color: var(--line-2); }
 .count { font: 700 0.75rem/1 var(--text); color: var(--green-ink); background: var(--green); padding: 4px 8px; border-radius: 999px; }
 
 /* -------------------------------------------------------------- buttons */

@@ -534,7 +534,10 @@ async def test_find_song_and_record_web_play(env, lookups):
     assert env.member.voice is None
     resp = await env.client.post(f"{url}/web-plays", json={"url": YT, "speed": 1.25}, headers={**env.cookies, **CSRF})
     entry_id = (await resp.json())["id"]
+    # The history leaves browser plays out unless asked for them.
     page = await (await env.client.get(f"{url}/history", headers=env.cookies)).json()
+    assert all(i["id"] != entry_id for i in page["items"])
+    page = await (await env.client.get(f"{url}/history?browser=1", headers=env.cookies)).json()
     assert page["items"][0]["id"] == entry_id
     assert (page["items"][0]["source"], page["items"][0]["speed"], page["items"][0]["title"]) == ("web", 1.25, "Web Song")
     for body, status in (({"url": "https://www.youtube.com/watch?v=never"}, 409), ({"url": YT, "speed": 3}, 400)):

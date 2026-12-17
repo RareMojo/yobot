@@ -125,13 +125,16 @@ class MusicStats:
 
     async def history(self, guild_id: int, limit: int = 50, before_id: Optional[int] = None,
                       user_id: Optional[int] = None, viewer_id: Optional[int] = None,
-                      search: Optional[str] = None) -> list[dict]:
+                      search: Optional[str] = None, include_web: bool = True) -> list[dict]:
         """The guild's song requests, newest first (timestamps are UTC).
 
         `liked` says whether `viewer_id` has liked that song in this guild. `search` keeps
         songs whose title contains every one of its words, in any order (case-insensitive).
+        `include_web=False` leaves out songs played in the browser player.
         """
         where, params = self._filters(guild_id, 'all', user_id)
+        if not include_web:
+            where += " AND source != 'web'"
         if before_id is not None:
             where += " AND id < ?"
             params.append(before_id)

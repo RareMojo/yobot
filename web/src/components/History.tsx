@@ -12,8 +12,23 @@ interface Props {
   onError: (message: string) => void;
 }
 
+const BROWSER_KEY = "yobot.history.browser";
+
+/** Whether browser-player plays are shown; off unless turned on (the choice is remembered). */
+function useShowBrowser(): [boolean, (v: boolean) => void] {
+  const [value, setValue] = useState(() => {
+    try { return localStorage.getItem(BROWSER_KEY) === "1"; } catch { return false; }
+  });
+  const set = (v: boolean) => {
+    setValue(v);
+    try { if (v) localStorage.setItem(BROWSER_KEY, "1"); else localStorage.removeItem(BROWSER_KEY); } catch { /* not kept */ }
+  };
+  return [value, set];
+}
+
 export function History({ guildId, state, act, onError }: Props) {
   const [mine, setMine] = useState(false);
+  const [browser, setBrowser] = useShowBrowser();
   const [search, setSearch] = useState("");  // what's typed
   const [query, setQuery] = useState("");    // what's searched: follows `search` once typing pauses
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -28,7 +43,7 @@ export function History({ guildId, state, act, onError }: Props) {
     const gen = before === undefined ? ++generation.current : generation.current;
     setLoading(true);
     try {
-      const page = await api.history(guildId, mine, query, before);
+      const page = await api.history(guildId, mine, browser, query, before);
       if (gen !== generation.current) return;
       setItems((prev) => (before === undefined ? page.items : [...prev, ...page.items]));
       setMore(page.more);
@@ -38,7 +53,7 @@ export function History({ guildId, state, act, onError }: Props) {
     } finally {
       if (gen === generation.current) setLoading(false);
     }
-  }, [guildId, mine, query]);
+  }, [guildId, mine, browser, query]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -53,14 +68,14 @@ export function History({ guildId, state, act, onError }: Props) {
   useEffect(() => {
     if (current === null) return;
     const gen = generation.current;
-    api.history(guildId, mine, query).then((page) => {
+    api.history(guildId, mine, browser, query).then((page) => {
       if (gen !== generation.current) return;
       setItems((prev) => {
         const top = prev[0]?.id ?? 0;
         return [...page.items.filter((i) => i.id > top), ...prev];
       });
     }).catch(() => {});
-  }, [current, guildId, mine, query]);
+  }, [current, guildId, mine, browser, query]);
 
   // Infinite scroll: load the next page when the end of the list comes into view.
   const sentinel = useRef<HTMLDivElement>(null);
@@ -98,7 +113,14 @@ export function History({ guildId, state, act, onError }: Props) {
     <section className="panel history">
       <div className="panel-head">
         <h2>Play history</h2>
-        <Toggle value={mine} onChange={setMine} options={[[false, "Everyone"], [true, "Just me"]]} label="Whose plays" />
+        <div className="panel-tools">
+          <button type="button" className={`filter-toggle${browser ? " on" : ""}`} aria-pressed={browser}
+                  title={browser ? "Hide songs played in the browser" : "Show songs played in the browser"}
+                  onClick={() => setBrowser(!browser)}>
+            <Globe size={14} aria-hidden="true" /> Browser plays
+          </button>
+          <Toggle value={mine} onChange={setMine} options={[[false, "Everyone"], [true, "Just me"]]} label="Whose plays" />
+        </div>
       </div>
       <div className="search history-search">
         <Search size={17} aria-hidden="true" />
